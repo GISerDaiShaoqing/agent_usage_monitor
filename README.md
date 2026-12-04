@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" width="128" alt="DaiPulse logo — 绿色圆点上的白色心率折线（托盘图标同款）">
+</p>
+
 # DaiPulse — AI 编码订阅额度脉搏
 
 **DaiPulse** 为 AI 编码订阅做"脉搏监护"，当前覆盖：
