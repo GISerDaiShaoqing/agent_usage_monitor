@@ -8,7 +8,8 @@ Codex（Windows 原生安装）每个会话写一条
   为会话累计，先把相邻事件做差还原每次请求的增量再统计；
 - 模型名取该记录之前最近的 turn_context（payload.model），会话中途
   /model 切换据此逐段归属。
-provider 记为 "codex"。responses API 的 input 含缓存，与 metrik 同口径：
+provider 取各 rollout 的 session_meta.model_provider（旧记录缺字段时为
+"codex"）。responses API 的 input 含缓存，与 metrik 同口径：
 input_uncached = input_tokens - cached_input_tokens - cache_write_input_tokens。
 
 另有 ChatGPT Plus 额度窗口读取（read_codex_rate_limits）：每回合
@@ -51,12 +52,12 @@ def _add_usage(row: ModelUsageRow, usage: dict) -> None:
     row.reasoning += max(0, int(usage.get("reasoning_output_tokens") or 0))
 
 
-def _row_for(agg: dict, model: str) -> ModelUsageRow:
-    key = ("codex", model)
+def _row_for(agg: dict, model: str, provider: str = "codex") -> ModelUsageRow:
+    key = (provider, model)
     row = agg.get(key)
     if row is None:
         row = agg[key] = ModelUsageRow(
-            model=model, provider="codex", source="codex")
+            model=model, provider=provider, source="codex")
     return row
 
 
@@ -79,6 +80,9 @@ def _parse_rollout(fp: Path, since: datetime | None,
     gpt-6-luna 并行合并）。
     """
     model = ""
+    provider = "codex"  # 旧 rollout 缺 model_provider 时保留原 opencode-go 归属
+    file_agg: dict[tuple[str, str], ModelUsageRow] = {}
+    plus_models: set[str] = set()
     prev_total: dict | None = None
     saw_record = False
     try:
@@ -92,14 +96,18 @@ def _parse_rollout(fp: Path, since: datetime | None,
                 # 廉价预过滤：会话行包含 assistant 全文，避免整文件逐行 json 解析
                 if ("token_usage_record" not in line
                         and '"token_count"' not in line
-                        and '"turn_context"' not in line):
+                        and '"turn_context"' not in line
+                        and '"session_meta"' not in line):
                     continue
                 try:
                     rec = json.loads(line)
                 except ValueError:
                     continue
                 rtype = rec.get("type")
-                if rtype == "turn_context":
+                if rtype == "session_meta":
+                    provider = str((rec.get("payload") or {}).get(
+                        "model_provider") or "codex")
+                elif rtype == "turn_context":
                     m = str((rec.get("payload") or {}).get("model") or "")
                     if m:
                         model = norm(m) if norm is not None else m
@@ -110,14 +118,20 @@ def _parse_rollout(fp: Path, since: datetime | None,
                     if not usage:
                         continue
                     if since is None or ts is None or ts >= since:
-                        row = _row_for(agg, model or "unknown")
+                        row = _row_for(file_agg, model or "unknown", provider)
                         _add_usage(row, usage)
                         row.requests += 1
                 elif rtype == "event_msg" and (rec.get("payload") or {}).get(
                         "type") == "token_count":
+                    payload = rec.get("payload") or {}
+                    info = payload.get("info") or {}
+                    rate_limits = payload.get("rate_limits") or info.get(
+                        "rate_limits") or {}
+                    if (model and isinstance(rate_limits, dict)
+                            and rate_limits.get("plan_type") == "plus"):
+                        plus_models.add(model)
                     if saw_record:      # 新版本：token_usage_record 已逐请求计数
                         continue
-                    info = (rec.get("payload") or {}).get("info") or {}
                     total = info.get("total_token_usage")
                     if not isinstance(total, dict):
                         continue
@@ -127,11 +141,25 @@ def _parse_rollout(fp: Path, since: datetime | None,
                     ts = _parse_ts(rec)
                     prev_total = total
                     if since is None or ts is None or ts >= since:
-                        row = _row_for(agg, model or "unknown")
+                        row = _row_for(file_agg, model or "unknown", provider)
                         _add_usage(row, delta)
                         row.requests += 1
         except (json.JSONDecodeError, OSError) as exc:
             warnings.append(f"Codex 会话解析中断（{fp.name}: {exc}）")
+
+    # rate_limits.plan_type 是模型实际订阅归属信号，比 session_meta 的
+    # provider 更具体：Codex 可在同一会话中混用 Plus 与自定义 provider。
+    for row in file_agg.values():
+        target_provider = "openai" if row.model in plus_models else row.provider
+        dst = _row_for(agg, row.model, target_provider)
+        dst.requests += row.requests
+        dst.errors += row.errors
+        dst.input_uncached += row.input_uncached
+        dst.cache_read += row.cache_read
+        dst.cache_write += row.cache_write
+        dst.output += row.output
+        dst.reasoning += row.reasoning
+        dst.duration_ms += row.duration_ms
 
 
 def read_codex_usage(
@@ -184,10 +212,11 @@ def _latest_rate_limit_event(fp: Path) -> dict | None:
 
     rate_limits 位置：codex 0.177.x 实测在 payload.rate_limits，老构建
     在 payload.info.rate_limits（两处兼容）。返回 {"ts": datetime,
-    "rate_limits": dict}；没有则 None。
+    "rate_limits": dict, "provider": model_provider}；没有则 None。
     """
     best: dict | None = None
     best_ts: datetime | None = None
+    provider = "codex"
     try:
         fh = fp.open(encoding="utf-8", errors="replace")
     except OSError:
@@ -195,11 +224,15 @@ def _latest_rate_limit_event(fp: Path) -> dict | None:
     with fh:
         try:
             for line in fh:
-                if '"token_count"' not in line:
+                if '"token_count"' not in line and '"session_meta"' not in line:
                     continue
                 try:
                     rec = json.loads(line)
                 except ValueError:
+                    continue
+                if rec.get("type") == "session_meta":
+                    provider = str((rec.get("payload") or {}).get(
+                        "model_provider") or "codex")
                     continue
                 if rec.get("type") != "event_msg":
                     continue
@@ -213,10 +246,15 @@ def _latest_rate_limit_event(fp: Path) -> dict | None:
                         isinstance(rl.get("primary"), dict)
                         or isinstance(rl.get("secondary"), dict)):
                     continue
+                plan_type = rl.get("plan_type")
+                if plan_type != "plus" and not (
+                        provider.startswith("openai") and not plan_type):
+                    continue
                 ts = _parse_ts(rec)
                 if best is None or (ts is not None
                                     and (best_ts is None or ts >= best_ts)):
-                    best = {"ts": ts, "rate_limits": rl}
+                    best = {"ts": ts, "rate_limits": rl,
+                            "provider": provider}
                     best_ts = ts
         except OSError:
             return best
@@ -252,6 +290,13 @@ def read_codex_rate_limits(
         if event is None:
             continue
         rl = event["rate_limits"]
+        provider = event.get("provider", "codex")
+        # ChatGPT Plus 额度按 rate_limits.plan_type=plus 识别；无 plan_type
+        # 的 OpenAI 会话兼容读取。session_meta provider 本身不能代表套餐归属。
+        plan_type = rl.get("plan_type")
+        if plan_type != "plus" and not (
+                provider.startswith("openai") and not plan_type):
+            continue
         # 限流标记：0.177.x 在 rate_limits.rate_limit_reached_type，
         # 老构建在 rate_limits.credits.rate_limit_reached_type
         reached = str(rl.get("rate_limit_reached_type")

@@ -107,9 +107,9 @@ class ModelsTab(Vertical):
                 or_.rows = [r for r in or_.rows
                             if any(r.provider.startswith(p) for p in prefixes)]
 
-        # Codex 自带本地 rollout 记录，ZCode/OpenCode 的库看不到它的调用。
-        # 归 ChatGPT Plus 套餐（Codex 登录即订阅侧，provider 硬编码
-        # "codex"）；用户显式过滤器则与其他数据源同一规则
+        # Codex rollout 的 rate_limits.plan_type=plus 按模型将调用归到
+        # ChatGPT Plus（provider 改为 openai）；其余沿用 session_meta provider，
+        # 缺字段的旧 rollout 仍归 opencode-go
         # daiRH（R 包直连网关）的本地账本：provider 缺省 opencode-go
         # （zen/go 网关），opencode-go 套餐下与 OpenCode 同源放行
         dr = read_dairh_usage(since=since, pricing=self._pricing)
@@ -128,8 +128,13 @@ class ModelsTab(Vertical):
             if prefixes is not None:
                 cr.rows = [r for r in cr.rows
                            if any(r.provider.startswith(p) for p in prefixes)]
+        elif self._cfg.active_plan == "opencode-go":
+            cr.rows = [r for r in cr.rows
+                       if r.provider.startswith("opencode")
+                       or r.provider == "codex"]
         elif self._cfg.active_plan == "chatgpt-plus":
-            pass
+            cr.rows = [r for r in cr.rows
+                       if r.provider.startswith("openai")]
         else:
             cr.rows = []
         # DSH（DeepSeek Harness）本地记录：provider 随 DSH 里的配置——

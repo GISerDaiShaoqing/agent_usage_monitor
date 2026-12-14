@@ -110,9 +110,9 @@ PLAN_DEFS: dict[str, PlanDef] = {
         id="chatgpt-plus",
         name="ChatGPT Plus",
         quota_type="chatgpt-plus",
-        # Codex CLI 的调用记在 ~/.codex/sessions 本地 rollout（ZCode/
-        # OpenCode 的库都看不到），provider 硬编码 "codex"
-        provider_prefixes=("codex",),
+        # Codex reader 优先按 rate_limits.plan_type=plus 将模型归入 openai；
+        # ChatGPT Plus 页只显示这些 Plus 行及 OpenAI provider 行
+        provider_prefixes=("openai",),
         note="额度窗口与分模型统计均读 ~/.codex/sessions 本地 rollout"
              "（Codex CLI 运行时写入，跑过会话才有数据），零网络请求",
         data_source="~/.codex/sessions rollout 的 rate_limits"

@@ -168,6 +168,16 @@ class QuotaWidget:
             return ""
         rows = rep.rows
         if self.plan.id == "opencode-go":
+            # Codex rollout 中未标为 Plus 的请求沿用 session_meta provider；
+            # 缺 provider 元数据的旧行也保持此前归属
+            try:
+                from .readers.codex_reader import read_codex_usage
+                codex_rows = read_codex_usage(since=since).rows
+                rows = rows + [r for r in codex_rows
+                               if r.provider.startswith("opencode")
+                               or r.provider == "codex"]
+            except Exception:
+                pass
             # OpenCode CLI 的调用同理（走 zen/go 网关，记在 opencode.db）
             try:
                 from .readers.opencode_reader import read_opencode_usage
@@ -209,11 +219,12 @@ class QuotaWidget:
             except Exception:
                 pass
         elif self.plan.id == "chatgpt-plus":
-            # Codex rollout（~/.codex/sessions）：ChatGPT Plus 的分模型
-            # 主体，跑过 Codex 会话才有数据
+            # Codex rollout 中 rate_limits.plan_type=plus 的 ChatGPT 请求
             try:
                 from .readers.codex_reader import read_codex_usage
-                rows = rows + read_codex_usage(since=since).rows
+                codex_rows = read_codex_usage(since=since).rows
+                rows = rows + [r for r in codex_rows
+                               if r.provider.startswith("openai")]
             except Exception:
                 pass
         if not rows:

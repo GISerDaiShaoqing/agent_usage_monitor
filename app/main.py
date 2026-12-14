@@ -92,7 +92,7 @@ class OCGoQuotaApp(App):
         snap = await plan.fetch_quota(self.cfg.discovered_key or self.cfg.api_key)
         store.save_snapshot(snap, plan_id=plan.id)
         if self._quota_tab is not None:
-            self._quota_tab.update_snapshot(snap, plan=plan)
+            await self._quota_tab.update_snapshot(snap, plan=plan)
 
     def _ui_tick(self) -> None:
         if self._quota_tab is not None:

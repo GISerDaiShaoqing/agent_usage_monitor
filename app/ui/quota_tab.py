@@ -116,17 +116,20 @@ class QuotaTab(Vertical):
         self._status = Static("", id="quota-status")
         yield self._status
 
-    def _rebuild_cards(self, names: list[str]) -> None:
-        """按快照实际窗口重建卡片（如 Start Plan 只有单个 grant 窗口）。"""
+    async def _rebuild_cards(self, names: list[str]) -> None:
+        """按快照实际窗口重建卡片（如 ChatGPT Plus 只有 5 小时/每周）。"""
         container = self.query_one("#quota-cards")
-        container.remove_children()
+        await container.remove_children()
         self._cards = {}
+        cards = []
         for name in names:
             card = WindowCard(id=f"card-{safe_widget_id(name)}")
             self._cards[name] = card
-            container.mount(card)
+            cards.append(card)
+        if cards:
+            await container.mount(*cards)
 
-    def update_snapshot(self, snap: QuotaSnapshot, plan=None) -> None:
+    async def update_snapshot(self, snap: QuotaSnapshot, plan=None) -> None:
         plan_name = plan.name if plan is not None else ""
         if not snap.ok:
             err = Text(f"❌ {snap.error}", style="bold red")
@@ -138,7 +141,7 @@ class QuotaTab(Vertical):
             return
         names = [u.name for u in ordered_windows(snap.windows)]
         if names != list(self._cards):
-            self._rebuild_cards(names)
+            await self._rebuild_cards(names)
         for name, card in self._cards.items():
             card.set_usage(snap.windows.get(name), plan_name)
         fetched = snap.fetched_at.astimezone().strftime("%H:%M:%S")
