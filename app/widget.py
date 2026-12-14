@@ -168,12 +168,6 @@ class QuotaWidget:
             return ""
         rows = rep.rows
         if self.plan.id == "opencode-go":
-            # Codex 调用同样走 OpenCode Go 套餐，纳入摘要（ZCode 库看不到）
-            try:
-                from .readers.codex_reader import read_codex_usage
-                rows = rows + read_codex_usage(since=since).rows
-            except Exception:
-                pass
             # OpenCode CLI 的调用同理（走 zen/go 网关，记在 opencode.db）
             try:
                 from .readers.opencode_reader import read_opencode_usage
@@ -212,6 +206,14 @@ class QuotaWidget:
             try:
                 from .readers.workbuddy_reader import read_workbuddy_usage
                 rows = rows + read_workbuddy_usage(since=since).rows
+            except Exception:
+                pass
+        elif self.plan.id == "chatgpt-plus":
+            # Codex rollout（~/.codex/sessions）：ChatGPT Plus 的分模型
+            # 主体，跑过 Codex 会话才有数据
+            try:
+                from .readers.codex_reader import read_codex_usage
+                rows = rows + read_codex_usage(since=since).rows
             except Exception:
                 pass
         if not rows:

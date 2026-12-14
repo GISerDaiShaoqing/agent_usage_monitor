@@ -12,6 +12,7 @@ from typing import Awaitable, Callable
 
 from . import config as cfg
 from .deepseek_client import fetch_quota as fetch_deepseek_balance
+from .readers.codex_reader import read_codex_rate_limits
 from .workbuddy_client import fetch_quota as fetch_workbuddy_credits
 from .zen_client import QuotaSnapshot, fetch_quota
 from .zcode_client import fetch_quota as fetch_zcode_plan_quota
@@ -35,10 +36,16 @@ async def _fetch_workbuddy_credits(api_key: str) -> QuotaSnapshot:
     return await fetch_workbuddy_credits()
 
 
+async def _fetch_chatgpt_plus(api_key: str) -> QuotaSnapshot:
+    # 参数签名对齐注册表；额度读 ~/.codex 本地 rollout，与 api_key 无关
+    return read_codex_rate_limits()
+
+
 QUOTA_FETCHERS["zen-go"] = _fetch_zen_go
 QUOTA_FETCHERS["zcode-start-plan"] = fetch_zcode_plan_quota
 QUOTA_FETCHERS["deepseek-balance"] = _fetch_deepseek_balance
 QUOTA_FETCHERS["workbuddy-credits"] = _fetch_workbuddy_credits
+QUOTA_FETCHERS["chatgpt-plus"] = _fetch_chatgpt_plus
 
 
 @dataclass
@@ -98,6 +105,18 @@ PLAN_DEFS: dict[str, PlanDef] = {
         note="免装客户端：扫码 refreshToken 主线 / Cookie 应急；模型页统计"
              "~/.workbuddy 本地转录（装了客户端才有）",
         data_source="www.workbuddy.cn 官方积分端点（summary + free/paid-packages）",
+    ),
+    "chatgpt-plus": PlanDef(
+        id="chatgpt-plus",
+        name="ChatGPT Plus",
+        quota_type="chatgpt-plus",
+        # Codex CLI 的调用记在 ~/.codex/sessions 本地 rollout（ZCode/
+        # OpenCode 的库都看不到），provider 硬编码 "codex"
+        provider_prefixes=("codex",),
+        note="额度窗口与分模型统计均读 ~/.codex/sessions 本地 rollout"
+             "（Codex CLI 运行时写入，跑过会话才有数据），零网络请求",
+        data_source="~/.codex/sessions rollout 的 rate_limits"
+                    "（5 小时 + 每周窗口）",
     ),
     "bigmodel-coding-plan": PlanDef(
         id="bigmodel-coding-plan",

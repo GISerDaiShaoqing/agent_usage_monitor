@@ -108,9 +108,8 @@ class ModelsTab(Vertical):
                             if any(r.provider.startswith(p) for p in prefixes)]
 
         # Codex 自带本地 rollout 记录，ZCode/OpenCode 的库看不到它的调用。
-        # 默认（按套餐）模式下仅 opencode-go 套餐纳入——Codex 侧配置的
-        # 就是该套餐的自定义 provider，调用都走它；用户显式过滤器则
-        # 与其他数据源同一规则
+        # 归 ChatGPT Plus 套餐（Codex 登录即订阅侧，provider 硬编码
+        # "codex"）；用户显式过滤器则与其他数据源同一规则
         # daiRH（R 包直连网关）的本地账本：provider 缺省 opencode-go
         # （zen/go 网关），opencode-go 套餐下与 OpenCode 同源放行
         dr = read_dairh_usage(since=since, pricing=self._pricing)
@@ -124,12 +123,12 @@ class ModelsTab(Vertical):
             else:
                 dr.rows = []
 
-        cr = read_codex_usage(since=since)
+        cr = read_codex_usage(since=since, pricing=self._pricing)
         if flt:
             if prefixes is not None:
                 cr.rows = [r for r in cr.rows
                            if any(r.provider.startswith(p) for p in prefixes)]
-        elif self._cfg.active_plan == "opencode-go":
+        elif self._cfg.active_plan == "chatgpt-plus":
             pass
         else:
             cr.rows = []
@@ -170,7 +169,7 @@ class ModelsTab(Vertical):
         self._rows = self._merge(*reports)
         self._warnings = zr.warnings + or_.warnings
         if flt or self._cfg.active_plan == "opencode-go" or dr.rows or cr.rows \
-                or ds.rows:
+                or ds.rows or self._cfg.active_plan == "chatgpt-plus":
             self._warnings += dr.warnings + cr.warnings + ds.warnings
         if self._cfg.active_plan == "workbuddy-credits" or wb.rows:
             self._warnings += wb.warnings

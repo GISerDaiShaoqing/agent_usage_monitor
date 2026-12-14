@@ -10,15 +10,26 @@ Codex（Windows 原生安装）每个会话写一条
   /model 切换据此逐段归属。
 provider 记为 "codex"。responses API 的 input 含缓存，与 metrik 同口径：
 input_uncached = input_tokens - cached_input_tokens - cache_write_input_tokens。
+
+另有 ChatGPT Plus 额度窗口读取（read_codex_rate_limits）：每回合
+event_msg/token_count 行的 payload 自带 rate_limits（codex 0.177.x 实测
+挂在 payload.rate_limits；老构建在 payload.info.rate_limits，两处兼容。
+primary 300 分钟 = 5 小时窗口、secondary 10080 分钟 = 每周窗口，含
+used_percent 与 resets_at Unix 秒；rate_limit_reached_type/plan_type 也
+在 rate_limits 对象内），纯本地读取，零网络请求，用作 chatgpt-plus 套餐页。
 """
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from ..config import CODEX_SESSION_CANDIDATES
+from ..pricing import normalize_model
+from ..zen_client import WINDOW_LABELS, QuotaSnapshot, WindowUsage
 from .zcode_reader import ModelUsageRow, UsageReport
+
+_NO_RATE_LIMITS = "未找到 Codex 会话的额度记录（需 ChatGPT Plus 且 Codex 跑过会话）"
 
 _USAGE_FIELDS = (
     "input_tokens", "cached_input_tokens", "cache_write_input_tokens",
@@ -61,8 +72,12 @@ def _parse_ts(rec: dict) -> datetime | None:
 
 def _parse_rollout(fp: Path, since: datetime | None,
                    agg: dict[tuple[str, str], ModelUsageRow],
-                   warnings: list[str]) -> None:
-    """单条 rollout：token_usage_record 优先，无则 token_count 做差。"""
+                   warnings: list[str], norm=None) -> None:
+    """单条 rollout：token_usage_record 优先，无则 token_count 做差。
+
+    norm 为模型名归一化函数（pricing 传入时启用，如 auto/gpt-6-luna →
+    gpt-6-luna 并行合并）。
+    """
     model = ""
     prev_total: dict | None = None
     saw_record = False
@@ -87,7 +102,7 @@ def _parse_rollout(fp: Path, since: datetime | None,
                 if rtype == "turn_context":
                     m = str((rec.get("payload") or {}).get("model") or "")
                     if m:
-                        model = m
+                        model = norm(m) if norm is not None else m
                 elif rtype == "token_usage_record":
                     saw_record = True
                     ts = _parse_ts(rec)
@@ -122,10 +137,12 @@ def _parse_rollout(fp: Path, since: datetime | None,
 def read_codex_usage(
     since: datetime | None = None,
     sessions_dir: Path | None = None,
+    pricing=None,
 ) -> UsageReport:
     """解析 rollout 会话，按模型聚合。since=None = 全部历史。
 
-    sessions_dir 参数供测试注入，缺省用 config 的候选目录。
+    sessions_dir 参数供测试注入，缺省用 config 的候选目录；
+    pricing 传入时模型名按价目表同款规则归一（auto/ 路由前缀剥掉）。
     """
     report = UsageReport(since=since)
     if sessions_dir is None:
@@ -136,6 +153,8 @@ def read_codex_usage(
             "未找到 Codex 会话目录（~/.codex/sessions），跳过 Codex 数据源")
         return report
     report.source = str(sessions_dir)
+
+    norm = normalize_model if pricing is not None else None
 
     cutoff_ts = since.timestamp() if since else None
     try:
@@ -152,9 +171,111 @@ def read_codex_usage(
             continue
         if cutoff_ts is not None and mtime < cutoff_ts - _MTIME_MARGIN:
             continue
-        _parse_rollout(fp, since, agg, report.warnings)
+        _parse_rollout(fp, since, agg, report.warnings, norm)
 
     report.rows = sorted(agg.values(),
                          key=lambda r: r.processed, reverse=True)
     report.total_requests = sum(r.requests for r in report.rows)
     return report
+
+
+def _latest_rate_limit_event(fp: Path) -> dict | None:
+    """单条 rollout 里时间戳最新的带 rate_limits 的 token_count 事件。
+
+    rate_limits 位置：codex 0.177.x 实测在 payload.rate_limits，老构建
+    在 payload.info.rate_limits（两处兼容）。返回 {"ts": datetime,
+    "rate_limits": dict}；没有则 None。
+    """
+    best: dict | None = None
+    best_ts: datetime | None = None
+    try:
+        fh = fp.open(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    with fh:
+        try:
+            for line in fh:
+                if '"token_count"' not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if rec.get("type") != "event_msg":
+                    continue
+                payload = rec.get("payload") or {}
+                if payload.get("type") != "token_count":
+                    continue
+                rl = payload.get("rate_limits")
+                if not isinstance(rl, dict):
+                    rl = (payload.get("info") or {}).get("rate_limits")
+                if not isinstance(rl, dict) or not (
+                        isinstance(rl.get("primary"), dict)
+                        or isinstance(rl.get("secondary"), dict)):
+                    continue
+                ts = _parse_ts(rec)
+                if best is None or (ts is not None
+                                    and (best_ts is None or ts >= best_ts)):
+                    best = {"ts": ts, "rate_limits": rl}
+                    best_ts = ts
+        except OSError:
+            return best
+    return best
+
+
+def read_codex_rate_limits(
+    sessions_dir: Path | None = None,
+    max_files: int = 20,
+) -> QuotaSnapshot:
+    """最新一条 token_count 事件的 rate_limits → ChatGPT Plus 额度快照。
+
+    primary（300 分钟）→ rolling "5 小时"，secondary（10080 分钟）→
+    weekly "每周"；限流判定用 credits.rate_limit_reached_type 或
+    used_percent≥100。数据新鲜度 = 最近一次 Codex 会话写入的值。
+    """
+    now = datetime.now(timezone.utc)
+    if sessions_dir is None:
+        sessions_dir = next(
+            (p for p in CODEX_SESSION_CANDIDATES if p.is_dir()), None)
+    if sessions_dir is None or not sessions_dir.is_dir():
+        return QuotaSnapshot(windows={}, fetched_at=now, error=_NO_RATE_LIMITS)
+    try:
+        files = sorted(sessions_dir.rglob("rollout-*.jsonl"),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError as exc:
+        return QuotaSnapshot(
+            windows={}, fetched_at=now,
+            error=f"Codex 会话目录不可读（{exc}）")
+
+    for fp in files[:max(1, max_files)]:
+        event = _latest_rate_limit_event(fp)
+        if event is None:
+            continue
+        rl = event["rate_limits"]
+        # 限流标记：0.177.x 在 rate_limits.rate_limit_reached_type，
+        # 老构建在 rate_limits.credits.rate_limit_reached_type
+        reached = str(rl.get("rate_limit_reached_type")
+                      or (rl.get("credits") or {}).get(
+                          "rate_limit_reached_type") or "")
+        windows: dict[str, WindowUsage] = {}
+        for slot, key in (("primary", "rolling"), ("secondary", "weekly")):
+            raw = rl.get(slot)
+            if not isinstance(raw, dict):
+                continue
+            try:
+                used = float(raw.get("used_percent") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            resets = raw.get("resets_at")
+            try:
+                resets_at = (datetime.fromtimestamp(resets, tz=timezone.utc)
+                             if resets else None)
+            except (TypeError, ValueError, OSError, OverflowError):
+                resets_at = None
+            windows[key] = WindowUsage(
+                name=key, label=WINDOW_LABELS.get(key, key),
+                status="rate-limited" if (reached or used >= 100.0) else "ok",
+                used_percent=used, resets_at=resets_at)
+        if windows:
+            return QuotaSnapshot(windows=windows, fetched_at=now)
+    return QuotaSnapshot(windows={}, fetched_at=now, error=_NO_RATE_LIMITS)
