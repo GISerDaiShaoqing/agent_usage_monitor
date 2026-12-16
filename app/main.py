@@ -94,13 +94,13 @@ class OCGoQuotaApp(App):
         if self._quota_tab is not None:
             await self._quota_tab.update_snapshot(snap, plan=plan)
 
-    def _ui_tick(self) -> None:
+    async def _ui_tick(self) -> None:
         if self._quota_tab is not None:
             self._poll_and_store()
         if self._models_tab is not None:
             self._models_tab.refresh_data()
         if self._history_tab is not None:
-            self._history_tab.refresh_data()
+            await self._history_tab.refresh_data()
 
     async def on_mount(self) -> None:
         plan = self._active_plan()
@@ -109,23 +109,23 @@ class OCGoQuotaApp(App):
         self.set_interval(self.cfg.refresh_interval, self._ui_tick)
         self.set_interval(self.cfg.poll_interval * 2, store.prune)
 
-    def action_refresh_all(self) -> None:
-        self._ui_tick()
+    async def action_refresh_all(self) -> None:
+        await self._ui_tick()
         self.notify("已刷新", timeout=2)
 
     @on(SettingsTab.PlanChanged)
-    def plan_changed(self, event: SettingsTab.PlanChanged) -> None:
+    async def plan_changed(self, event: SettingsTab.PlanChanged) -> None:
         plan = plans.get_plan(event.plan_id)
         self.sub_title = f"当前套餐: {plan.name}"
-        self._ui_tick()
+        await self._ui_tick()
         self.notify(f"已切换到套餐：{plan.name}", timeout=3)
 
-    def action_switch_plan(self) -> None:
+    async def action_switch_plan(self) -> None:
         next_plan = plans.cycle_plan(self.cfg.active_plan)
         self.cfg.active_plan = next_plan.id
         self.cfg.save()
         self.sub_title = f"当前套餐: {next_plan.name}"
-        self._ui_tick()
+        await self._ui_tick()
         self.notify(f"已切换到套餐：{next_plan.name}", timeout=3)
 
     def action_range(self, key: str) -> None:

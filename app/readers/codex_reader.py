@@ -21,11 +21,12 @@ used_percent 与 resets_at Unix 秒；rate_limit_reached_type/plan_type 也
 """
 from __future__ import annotations
 
+import base64
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ..config import CODEX_SESSION_CANDIDATES
+from ..config import CODEX_AUTH_CANDIDATES, CODEX_SESSION_CANDIDATES
 from ..pricing import normalize_model
 from ..zen_client import WINDOW_LABELS, QuotaSnapshot, WindowUsage
 from .zcode_reader import ModelUsageRow, UsageReport
@@ -39,6 +40,38 @@ _USAGE_FIELDS = (
 
 # 文件级 mtime 过滤余量：长会话跨天写入，晚于会话开始
 _MTIME_MARGIN = 48 * 3600
+
+
+def _subscription_note(auth_json: Path | None = None) -> str:
+    """auth.json id_token claims 里的 Plus 订阅周期 → 到期注记（纯本地）。
+
+    JWT 三段式取 payload（claims 非凭据）；解析失败/字段缺失返回 ""。
+    Codex 每次运行会自动续签 auth.json，该日期随登录态保持最新。
+    """
+    path = auth_json or next(
+        (p for p in CODEX_AUTH_CANDIDATES if p.exists()), None)
+    if path is None:
+        return ""
+    try:
+        tokens = (json.loads(path.read_text(encoding="utf-8"))
+                  .get("tokens") or {})
+        payload_b64 = str(tokens.get("id_token") or "").split(".")[1]
+        payload_b64 += "=" * (-len(payload_b64) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload_b64))
+        auth_claim = claims.get("https://api.openai.com/auth") or {}
+        until = auth_claim.get("chatgpt_subscription_active_until")
+        if not until:
+            return ""
+        dt = datetime.fromisoformat(str(until))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        days = int(max(0, (dt - datetime.now(timezone.utc))
+                       .total_seconds()) // 86400)
+        return (f"Plus 订阅 {dt.astimezone().strftime('%Y-%m-%d %H:%M')} 到期"
+                f"（剩 {days} 天）")
+    except (OSError, ValueError, json.JSONDecodeError, IndexError,
+            KeyError, TypeError):
+        return ""
 
 
 def _add_usage(row: ModelUsageRow, usage: dict) -> None:
@@ -264,12 +297,15 @@ def _latest_rate_limit_event(fp: Path) -> dict | None:
 def read_codex_rate_limits(
     sessions_dir: Path | None = None,
     max_files: int = 20,
+    auth_json: Path | None = None,
 ) -> QuotaSnapshot:
     """最新一条 token_count 事件的 rate_limits → ChatGPT Plus 额度快照。
 
     primary（300 分钟）→ rolling "5 小时"，secondary（10080 分钟）→
     weekly "每周"；限流判定用 credits.rate_limit_reached_type 或
-    used_percent≥100。数据新鲜度 = 最近一次 Codex 会话写入的值。
+    used_percent≥100。数据新鲜度 = 最近一次 Codex 会话写入的值：
+    fetched_at 取该事件的 timestamp（数据真实时点，UI 据此标延迟）；
+    快照 note 附 auth.json id_token 里的 Plus 月度订阅到期日。
     """
     now = datetime.now(timezone.utc)
     if sessions_dir is None:
@@ -322,5 +358,8 @@ def read_codex_rate_limits(
                 status="rate-limited" if (reached or used >= 100.0) else "ok",
                 used_percent=used, resets_at=resets_at)
         if windows:
-            return QuotaSnapshot(windows=windows, fetched_at=now)
+            return QuotaSnapshot(
+                windows=windows,
+                fetched_at=event.get("ts") or now,
+                note=_subscription_note(auth_json))
     return QuotaSnapshot(windows={}, fetched_at=now, error=_NO_RATE_LIMITS)

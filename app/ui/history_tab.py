@@ -41,21 +41,35 @@ class HistoryTab(VerticalScroll):
 
     def compose(self):
         self._rows: dict[str, Static] = {}
+        self._refreshing = False
         self._detail = Static(id="hist-detail")
         yield self._detail
 
-    def refresh_data(self) -> None:
+    async def refresh_data(self) -> None:
+        # 单飞行：interval 与按键动作可能并发进入；重入会对同一批控件
+        # 重复移除/挂载（DuplicateIds 直接闪退），重叠的调用直接跳过，
+        # 下一轮 interval 补上
+        if getattr(self, "_refreshing", False):
+            return
+        self._refreshing = True
+        try:
+            await self._refresh_inner()
+        finally:
+            self._refreshing = False
+
+    async def _refresh_inner(self) -> None:
         plan_id = self._cfg.active_plan if self._cfg is not None else ""
         windows = store.history_windows(plan_id) or ["rolling", "weekly",
                                                      "monthly"]
         if list(self._rows) != windows:
-            for old in self._rows.values():
-                old.remove()
-            self._rows = {}
-            for name in windows:
+            # 增量同步：退场窗口移除、新进窗口挂载，重叠窗口复用现有
+            # 控件（remove() 是异步移除，先 await 再挂同 ID 必撞 DuplicateIds）
+            for name in [n for n in self._rows if n not in windows]:
+                await self._rows.pop(name).remove()
+            for name in [n for n in windows if n not in self._rows]:
                 w = Static(id=f"hist-{safe_widget_id(name)}")
                 self._rows[name] = w
-                self.mount(w)
+                await self.mount(w)
         lines: list[tuple[str, str]] = []
         for name, widget in self._rows.items():
             hist = store_load(name, hours=24.0, plan_id=plan_id)

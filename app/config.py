@@ -33,6 +33,11 @@ OPENCODE_DB_CANDIDATES = [
 CODEX_SESSION_CANDIDATES = [
     USER_HOME / ".codex" / "sessions",
 ]
+# Codex 登录态（auth_mode=chatgpt 时含 id_token JWT，其 claims 带订阅周期）。
+# 只读解码，token 本身不落任何输出。
+CODEX_AUTH_CANDIDATES = [
+    USER_HOME / ".codex" / "auth.json",
+]
 
 
 def _r_user_dir(package: str) -> Path:

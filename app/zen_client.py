@@ -84,6 +84,7 @@ class QuotaSnapshot:
     windows: dict[str, WindowUsage]  # key: rolling/weekly/monthly
     fetched_at: datetime
     error: str | None = None
+    note: str = ""       # 套餐级附注（如 ChatGPT Plus 订阅到期日），额度页状态行展示
 
     @property
     def ok(self) -> bool:

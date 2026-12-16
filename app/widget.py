@@ -442,6 +442,20 @@ class QuotaWidget:
             y = bar_top + BAR_H + 10 + ls9 // 2
             last_bar_bottom = bar_top + BAR_H
 
+        # 套餐附注（ChatGPT Plus：月度订阅到期，出自 auth.json 订阅 claim）：
+        # 额度行下的一行弱化文本，底栏随之下移
+        note_raw = getattr(snap, "note", "") or ""
+        if note_raw:
+            note_y = last_bar_bottom + 6 + ls9 // 2
+            note = note_raw
+            while note and f_small.measure(note + "…") > right_x - 12:
+                note = note[:-1]
+            if note != note_raw:
+                note = note.rstrip() + "…"
+            c.create_text(12, note_y, anchor="w", text=note,
+                          fill=COLOR_DIM, font=_font(8))
+            last_bar_bottom = note_y + ls9 // 2
+
         # 底部信息栏：优先锚定在右下角，内容挤不下时跟随最后一行下移
         stats_y = max(h - GRIP - 26, last_bar_bottom + 16)
         if self._bg_image is not None and last_bar_bottom + 6 <= stats_y - 8:

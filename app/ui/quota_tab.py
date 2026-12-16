@@ -144,13 +144,18 @@ class QuotaTab(Vertical):
             await self._rebuild_cards(names)
         for name, card in self._cards.items():
             card.set_usage(snap.windows.get(name), plan_name)
-        fetched = snap.fetched_at.astimezone().strftime("%H:%M:%S")
+        fetched_dt = snap.fetched_at.astimezone()
+        if fetched_dt.date() == datetime.now().date():
+            fetched = fetched_dt.strftime("%H:%M:%S")
+        else:
+            fetched = fetched_dt.strftime("%m-%d %H:%M")
         source = getattr(plan, "data_source", "") or "官方用量端点"
         tag = f" · 套餐: {plan_name}" if plan_name else ""
         stale = ""
         age = datetime.now(timezone.utc) - snap.fetched_at
         if age.total_seconds() > 900:
             stale = "，数据有延迟（对应客户端运行时自动更新）"
+        extra = f" · {snap.note}" if getattr(snap, "note", "") else ""
         self._status.update(
-            Text(f"✅ 更新于 {fetched}（数据源: {source}{tag}{stale}）",
+            Text(f"✅ 更新于 {fetched}（数据源: {source}{tag}{stale}）{extra}",
                  style="dim"))
