@@ -30,7 +30,17 @@
 plan_base/plan_bonus/addon/benefit = 基础/赠送/购买/奖励）；到期时间取
 free-packages 的 CycleEndTime（summary 不带时限）；TotalDosage 是累计
 已消耗不是剩余；数值多为 *Precise 字符串；同列表按 ResourceId 去重；
-按天发放包（CapacityType 4）请求时带当天 SlicePeriod 时间窗。
+周期发放包（真机 CapacityType 4 = 月度套餐）请求时带当天 SlicePeriod 时间窗。
+
+客户端 5.13.2（2026-12-17 更新）后真机（2026-12-18）：CreditGroups 五组
+（新增 model_exclusive 模型专属积分；全 0 组是噪音，不展示）；体验版
+free.Accounts 29 条（plan_base 月度包 1 + 奖励侧签到/拉新 28），已耗尽包
+Status=3 且剩余 0、CycleEndTime 往往最近——到期只计存活包（Status≠3 且
+剩余>0），否则总卡与奖励组的"最早到期"会拖到明天；包→分组归属多级：
+条目显式 kind 字段 → PackageCode 映射（summary.data.Packages）→ 单包
+数值与分组完全一致（组内仅 1 条时）→ grantReason/PackageName 关键词
+兜底（plan_base 包名"Buddy AI个人体验版"没有"基础"字样，纯关键词
+猜不中）。
 
 凭据仅随请求头发给腾讯官方服务器，不落日志、错误信息不含原文；
 拿不到凭据或业务 code != 0 返回明确 error，绝不写零值。
@@ -100,13 +110,23 @@ _GROUP_CREDIT_KEYS = ("CycleRemainCapacity", "credits", "totalCredits",
 _PKG_MARKERS = ("CycleEndTime", "CycleCapacitySizePrecise",
                 "CycleCapacityRemainPrecise", "CycleCapacityRemain",
                 "CycleCapacitySize", "CapacityType", "ResourceId", "grantReason")
-# 包 → 分组归属：显式字段优先，grantReason/PackageName 关键词兜底
-# （真机：赠送包 PackageName 形如 "CodeBuddy个人版拉新权益包"）；
-# 关键词按具体名词在前（"注册积分奖励"归奖励、"注册赠送"归赠送），仅影响到期展示
+# 包 → 分组归属：条目显式 kind 字段（_KIND_FIELDS）→ PackageCode 映射 →
+# 单包数值与分组完全一致（组内仅 1 条）→ grantReason/PackageName 关键词
+# 兜底（真机 2026-12-18：签到包 grantReason "Buddy 加油站签到" 属奖励
+# 积分，故 签到/加油站 → benefit 必须排在 加油 → addon 之前；"体验版"
+# 会误中赠送，故不设"体验"提示；归属仅影响到期展示，分组余额始终取
+# CreditGroups）
 _GROUP_FIELDS = ("creditGroup", "creditType", "groupType", "group", "planType")
-_REASON_HINTS = (("奖励", "benefit"), ("赠送", "plan_bonus"), ("购买", "addon"),
-                 ("加油", "addon"), ("拉新", "benefit"), ("体验", "plan_bonus"),
-                 ("注册", "benefit"), ("基础", "plan_base"))
+_KIND_FIELDS = _GROUP_FIELDS + ("Kind", "kind", "CreditKind", "creditKind",
+                                "ResourceKind", "resourceKind", "BenefitType",
+                                "benefitType", "MeterKind", "meterKind")
+_REASON_HINTS = (("签到", "benefit"), ("加油站", "benefit"), ("奖励", "benefit"),
+                 ("赠送", "plan_bonus"), ("购买", "addon"), ("加油", "addon"),
+                 ("拉新", "benefit"), ("注册", "benefit"), ("基础", "plan_base"))
+# 包条目上找"剩余额度"的候选键（free.Accounts 真机形态：
+# CycleCapacityRemainPrecise）
+_PKG_REMAIN_KEYS = ("CycleCapacityRemainPrecise", "CycleCapacityRemain",
+                    "RemainCapacity", "remainCapacity", "Remain", "remain")
 
 
 class WBError(Exception):
@@ -478,11 +498,102 @@ def _group_credits(grp) -> float | None:
     return None
 
 
-def _group_of(pkg: dict, group_keys: set) -> str | None:
-    for f in _GROUP_FIELDS:
+def _pkg_status(pkg: dict) -> int | None:
+    """包条目的 Status：真机 0=在效、3=已失效（int 或数字串皆容）。"""
+    v = pkg.get("Status")
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    s = str(v).strip()
+    return int(s) if s.isdigit() else None
+
+
+def _pkg_remain(pkg: dict) -> float | None:
+    """包条目剩余额度（找不到字段返回 None＝未知，不当作 0）。"""
+    for k in _PKG_REMAIN_KEYS:
+        if k in pkg:
+            v = _to_credits(pkg[k])
+            if v is not None:
+                return v
+    return None
+
+
+def _pkg_alive(pkg: dict) -> bool:
+    """存活包才参与"最早到期"：Status=3（已失效）或剩余为 0 的已耗尽包
+    CycleEndTime 往往最近，会把总卡与所在分组的到期拖到明天（真机：
+    拉新/签到死包 12-19，而真实最近到期是 12-31/2027-01-01）。
+    字段缺失视为存活，不过度过滤。"""
+    st = _pkg_status(pkg)
+    if st is not None and st == 3:
+        return False
+    rem = _pkg_remain(pkg)
+    if rem is not None and rem <= 0:
+        return False
+    return True
+
+
+def _code_kind_map(summary: dict, group_keys: set) -> dict[str, str]:
+    """summary.data.Packages[].PackageCode → 分组 Kind：套餐条目若带
+    分组字段（_KIND_FIELDS）则建立显式映射；字段缺失返回空 dict，
+    由后续层级兜底。"""
+    data = summary.get("data") if isinstance(summary, dict) else None
+    plist = data.get("Packages") if isinstance(data, dict) else None
+    out: dict[str, str] = {}
+    if not isinstance(plist, list):
+        return out
+    for p in plist:
+        if not isinstance(p, dict):
+            continue
+        code = str(p.get("PackageCode") or "").strip()
+        if not code:
+            continue
+        for f in _KIND_FIELDS:
+            v = str(p.get(f) or "").strip()
+            if v in group_keys:
+                out[code] = v
+                break
+    return out
+
+
+def _packages_of_group(key: str, items: list, live: list[dict], gkeys: set,
+                       code_map: dict[str, str]) -> list[dict]:
+    """分组名下的存活包：三级归属（显式字段 / PackageCode 映射 / 关键词）
+    匹配；全空时用"单包数值 ↔ 分组数值完全一致"兜底——真机 plan_base 包
+    "Buddy AI个人体验版"无任何关键词，但 500/380.41000071 与 plan_base 组
+    完全相等且组内仅 1 条。仅组内 TotalCount=1 且唯一命中才采用，防误配。"""
+    pkgs = [p for p in live if _group_of(p, gkeys, code_map) == key]
+    if pkgs:
+        return pkgs
+    grp = next((g for k, g in items if str(k) == key), None)
+    if not isinstance(grp, dict):
+        return []
+    gt = _to_credits(grp.get("CycleTotalCapacity"))
+    gr = _group_credits(grp)
+    cnt = _to_credits(grp.get("TotalCount"))
+    if gt is None or gr is None or cnt != 1:
+        return []
+
+    def _vals(p: dict) -> tuple[float | None, float | None]:
+        total = p.get("CycleCapacitySizePrecise")
+        if total is None:
+            total = p.get("CycleCapacitySize")
+        return _to_credits(total), _pkg_remain(p)
+
+    hits = [p for p in live if _vals(p) == (gt, gr)]
+    return hits if len(hits) == 1 else []
+
+
+def _group_of(pkg: dict, group_keys: set,
+              code_map: dict[str, str] | None = None) -> str | None:
+    """包条目 → 分组 Kind：显式 kind 字段 → PackageCode 映射 → 关键词兜底。"""
+    for f in _KIND_FIELDS:
         v = str(pkg.get(f) or "").strip()
         if v in group_keys:
             return v
+    code = str(pkg.get("PackageCode") or "").strip()
+    if code and code_map and code in code_map:
+        return code_map[code]
     reason = str(pkg.get("grantReason") or "") + " " \
         + str(pkg.get("PackageName") or "")
     for kw, g in _REASON_HINTS:
@@ -494,8 +605,11 @@ def _group_of(pkg: dict, group_keys: set) -> str | None:
 def _build_windows(summary: dict,
                    packages: list[dict]) -> dict[str, WindowUsage]:
     """summary + 赠送/付费包 → 总余额卡 + 分组卡（余额型窗口，note 直显）。
-    到期取各包 CycleEndTime 的最早值；取不到时明示"到期未知"。"""
-    pkg_dt = [(p, _parse_dt(p.get("CycleEndTime"))) for p in packages]
+    到期只计存活包（Status≠3 且剩余>0）CycleEndTime 的最早值——已耗尽
+    死包的 CycleEndTime 往往最近，会污染"最早到期"；取不到时明示
+    "到期未知"。全 0 的分组（model_exclusive/未开通的 addon/赠送）不展示。"""
+    live = [p for p in packages if _pkg_alive(p)]
+    pkg_dt = [(p, _parse_dt(p.get("CycleEndTime"))) for p in live]
     all_exp = [d for _, d in pkg_dt if d is not None]
     earliest = min(all_exp) if all_exp else None
 
@@ -524,16 +638,29 @@ def _build_windows(summary: dict,
                 items.append((str(g.get("Kind") or g.get("kind")
                                   or g.get("type") or g.get("name") or i), g))
     gkeys = {k for k, _ in items}
+    code_map = _code_kind_map(summary, gkeys)
     for key, grp in items:
         val = _group_credits(grp)
         if val is None:
             continue
-        g_exp = [d for p, d in pkg_dt
-                 if d is not None and _group_of(p, gkeys) == key]
+        # 全 0 分组是噪音（官网同样不展示）：余 0、总 0、已用 0 才隐藏
+        gtotal = _to_credits(grp.get("CycleTotalCapacity")) \
+            if isinstance(grp, dict) else None
+        gused = _to_credits(grp.get("CycleUsedCapacity")) \
+            if isinstance(grp, dict) else None
+        if val == 0 and gtotal in (0, None) and gused in (0, None):
+            continue
+        g_pkgs = _packages_of_group(str(key), items, live, gkeys, code_map)
+        g_exp = [d for d in (_parse_dt(p.get("CycleEndTime")) for p in g_pkgs)
+                 if d is not None]
         g_earliest = min(g_exp) if g_exp else None
+        # 标签用官方 CreditGroups[].Name 优先（真机："套餐基础积分"/
+        # "平台奖励积分"，随官方改名自动跟进），缺 Name 才退 _GROUP_LABELS
+        gname = str(grp.get("Name") or "").strip() \
+            if isinstance(grp, dict) else ""
         windows[f"group:{key}"] = WindowUsage(
             name=f"group:{key}",
-            label=_GROUP_LABELS.get(str(key), f"积分（{key}）"),
+            label=gname or _GROUP_LABELS.get(str(key), f"积分（{key}）"),
             status="ok", used_percent=0.0, resets_at=g_earliest,
             note=note_of(val, g_earliest))
     return windows
