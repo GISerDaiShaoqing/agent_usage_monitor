@@ -69,8 +69,22 @@ class PlanDef:
 
 
 # ---- 套餐注册表 ----
-# opencode-go / zcode-start-plan: 已实现；其余为预留槽位（接新订阅时注册对应 fetcher 即可）
+# 顺序即 s 键循环与设置页下拉顺序（额度页从上到下）。opencode-go /
+# zcode-start-plan（智谱合并页）已实现；kimi 为预留槽位（接新订阅时注册
+# 对应 fetcher 即可）
 PLAN_DEFS: dict[str, PlanDef] = {
+    "chatgpt-plus": PlanDef(
+        id="chatgpt-plus",
+        name="ChatGPT Plus",
+        quota_type="chatgpt-plus",
+        # Codex reader 优先按 rate_limits.plan_type=plus 将模型归入 openai；
+        # ChatGPT Plus 页只显示这些 Plus 行及 OpenAI provider 行
+        provider_prefixes=("openai",),
+        note="额度窗口与分模型统计均读 ~/.codex/sessions 本地 rollout"
+             "（Codex CLI 运行时写入，跑过会话才有数据），零网络请求",
+        data_source="~/.codex/sessions rollout 的 rate_limits"
+                    "（5 小时 + 每周窗口）",
+    ),
     "opencode-go": PlanDef(
         id="opencode-go",
         name="OpenCode Go",
@@ -80,10 +94,16 @@ PLAN_DEFS: dict[str, PlanDef] = {
     ),
     "zcode-start-plan": PlanDef(
         id="zcode-start-plan",
-        name="ZCode Start Plan",
+        name="智谱 GLM",
         quota_type="zcode-start-plan",
-        provider_prefixes=(),  # 空 = 自动发现（config.discover_zcode_plan_providers）
-        note="免费领取的 token 额度，随 ZCode 桌面端本地日志刷新",
+        # 智谱三页合一（Start Plan + GLM Coding Plan + Z.ai Coding Plan）：
+        # 额度页只用已接入的 Start Plan token 池，GLM/Z.ai Coding Plan 的
+        # 模型行并入本页统计（前缀合并见 plan_provider_prefixes）；
+        # 保留原 id 以延续 store 额度历史
+        provider_prefixes=(),  # 空 = 动态发现 + coding-plan 前缀合并
+        note="Start Plan 免费 token 池（GLM-5.3 / GLM-5.3-Flash），随 ZCode 桌面端"
+             "本地日志刷新；GLM Coding Plan / Z.ai Coding Plan 额度接口待接入"
+             "（模型页用量已并入本页追踪）",
         data_source="ZCode 桌面端本地日志",
     ),
     "deepseek-balance": PlanDef(
@@ -106,43 +126,12 @@ PLAN_DEFS: dict[str, PlanDef] = {
              "~/.workbuddy 本地转录（装了客户端才有）",
         data_source="www.workbuddy.cn 官方积分端点（summary + free/paid-packages）",
     ),
-    "chatgpt-plus": PlanDef(
-        id="chatgpt-plus",
-        name="ChatGPT Plus",
-        quota_type="chatgpt-plus",
-        # Codex reader 优先按 rate_limits.plan_type=plus 将模型归入 openai；
-        # ChatGPT Plus 页只显示这些 Plus 行及 OpenAI provider 行
-        provider_prefixes=("openai",),
-        note="额度窗口与分模型统计均读 ~/.codex/sessions 本地 rollout"
-             "（Codex CLI 运行时写入，跑过会话才有数据），零网络请求",
-        data_source="~/.codex/sessions rollout 的 rate_limits"
-                    "（5 小时 + 每周窗口）",
-    ),
-    "bigmodel-coding-plan": PlanDef(
-        id="bigmodel-coding-plan",
-        name="智谱 GLM Coding Plan",
-        quota_type="bigmodel",
-        # 前缀收紧到 coding-plan 形态：宽的 bigmodel 前缀会把 Start Plan
-        # 免费池（provider 如 account:bigmodel-start-plan）误捞进来
-        provider_prefixes=("builtin:bigmodel-coding-plan",
-                           "account:bigmodel-coding-plan"),
-        note="额度接口待接入；模型页用量统计已可追踪（未续费时该页为空属正常）",
-    ),
-    "zai-coding-plan": PlanDef(
-        id="zai-coding-plan",
-        name="Z.ai Coding Plan",
-        quota_type="zai",
-        # 同上：避免吞掉 zai-start-plan 的免费池行
-        provider_prefixes=("builtin:zai-coding-plan",
-                           "account:zai-coding-plan"),
-        note="额度接口待接入；模型页用量统计已可追踪（未续费时该页为空属正常）",
-    ),
     "kimi-coding-plan": PlanDef(
         id="kimi-coding-plan",
         name="Kimi 会员",
         quota_type="kimi",
         provider_prefixes=("builtin:kimi",),
-        note="额度接口待接入",
+        note="额度接口待接入（预留扩展位）",
     ),
 }
 
@@ -167,10 +156,17 @@ def cycle_plan(current_id: str) -> PlanDef:
 
 
 def plan_provider_prefixes(plan_id: str) -> tuple[str, ...]:
-    """分模型统计的 provider 过滤。opencode-go / zcode-start-plan 动态发现；其余用注册前缀。"""
+    """分模型统计的 provider 过滤。opencode-go / 智谱合并页动态发现；其余用注册前缀。"""
     plan = get_plan(plan_id)
     if plan.id == "opencode-go":
         return cfg.discover_provider_ids()
     if plan.id == "zcode-start-plan":
-        return cfg.discover_zcode_plan_providers()
+        # 智谱合并页：Start Plan 免费池（动态发现，含 builtin:/account: 两形态）
+        # + GLM/Z.ai Coding Plan 的行（未接入额度接口，但本地用量已可统计）。
+        # 前缀收紧到 coding-plan 全名：宽的 bigmodel/zai 前缀会把 Start Plan
+        # 免费池（如 account:bigmodel-start-plan）误捞进来
+        base = cfg.discover_zcode_plan_providers()
+        extra = ("builtin:bigmodel-coding-plan", "account:bigmodel-coding-plan",
+                 "builtin:zai-coding-plan", "account:zai-coding-plan")
+        return tuple(dict.fromkeys(base + extra))
     return plan.provider_prefixes

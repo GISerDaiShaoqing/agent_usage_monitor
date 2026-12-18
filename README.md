@@ -7,7 +7,7 @@
 **DaiPulse** 为 AI 编码订阅做"脉搏监护"，当前覆盖：
 
 - **OpenCode Go**：5 小时 / 每周 / 每月三窗口额度（官方 /usage 端点，60s 轮询）
-- **ZCode Start Plan**（免费领取的 token）：GLM-5.3 / GLM-5.3-Flash 两个 token 池各自的额度与到期
+- **智谱 GLM**（三页合一）：Start Plan 免费 token（GLM-5.3 / GLM-5.3-Flash 两个 token 池各自的额度与到期）+ GLM/Z.ai Coding Plan 的分模型用量（额度接口待接入）
 - **DeepSeek 平台账户**（经 DSH 零配置复用）：余额（充值主钱包 + 赠币）轮询与历史
 - **WorkBuddy（腾讯 CodeBuddy）**：积分总余额 + 分组明细（官方命名，全 0 组自动隐藏）+ 到期时间（只计存活包，已耗尽死包不污染"最早到期"）（免装客户端：扫码 OAuth refreshToken 长期凭据，官网 Cookie 备用）
 - **ChatGPT Plus**：Codex 的 5 小时 / 每周两个限流窗口 + ChatGPT 登录产生的分模型用量（读 `~/.codex/sessions` 本地 rollout，零网络请求）
@@ -165,12 +165,12 @@ python -X utf8 -m app.main       # TUI 仪表盘
 
 - 小部件右键「切换套餐」子菜单逐项直选，或 TUI 按 `s` 循环、设置页下拉选择
 - 当前已实现：
+  - **ChatGPT Plus**（Codex 侧：额度窗口取自 `~/.codex/sessions` 最新 `rate_limits.plan_type=plus` 事件——primary 300 分钟 = 5 小时、secondary 10080 分钟 = 每周，含已用百分比与重置时间；**零网络请求**；模型页按单个模型的限额类型拆分 `·codex` 行。额度页状态行附**月度订阅到期日**（出自 `~/.codex/auth.json` id_token 的订阅 claim，纯本地；Codex 运行时自动续签保持最新）。额度数据时点 = 最近一次 Plus Codex 会话写入的时间，超过 15 分钟 UI 自动标注"数据有延迟"——本地路线里 rate_limits 随每次模型请求落盘，不在 Codex 里发请求就没有更近的数据时点）
   - **OpenCode Go**（官方 `/usage` 端点）
-  - **ZCode Start Plan**（免费领取的 token，如 "ZCode Weekend Build" 这类一次性发放额度；详见下一节）
+  - **智谱 GLM**（三页合一，保留原 `zcode-start-plan` id 以延续历史）：Start Plan 免费 token（如 "ZCode Weekend Build" 这类一次性发放额度，详见下一节）+ GLM/Z.ai Coding Plan 的**模型页用量**（额度接口待接入；前缀 `*coding-plan` 已并入本页过滤）；DeepSeek / WorkBuddy / ChatGPT Plus 之后第四位
   - **DeepSeek 平台**（余额 = 充值主钱包 + 赠币钱包，按用付款无窗口；凭据自动取自 DSH 登录态，详见「DSH 数据源与 DeepSeek 平台余额」节）
   - **WorkBuddy（腾讯 CodeBuddy）**（免装客户端监测积分：`get-user-resource-summary` 出总余额与 CreditGroups 分组（真机五组：基础/赠送/购买/奖励/模型专属，**全 0 组自动隐藏**，标签用官方 `Name`），`get-user-resource-free/paid-packages` 出各包的 `CycleEndTime` 到期——**只计存活包**（已耗尽死包 Status=3/剩余 0 的 CycleEndTime 最近，会把"最早到期"拖到明天），分组归属按"显式字段→PackageCode→关键词→单包数值与分组一致→唯一未认领的非零分组收残余存活包"多级判定（防"体验版"/无 grantReason 的签到包这类猜不中的条目到期缺失），积分卡按分组拆分；凭据可同时配置、自动择路——① 运行 `python -m app.workbuddy_client --login`（或双击 `login_workbuddy.bat`）写入 `workbuddy_refresh_token`（约半年一换，accessToken 自动续期）；② `workbuddy_cookie`（浏览器抓包整段 cURL 粘入，或一键抓取）。refreshToken 线被额度端点拒绝或续期失败时**自动降级** Cookie 线，无需手动切换；`TotalDosage` 是累计消耗不作余额展示，取不到数据报明确错误不写零值。**模型页分模型用量**由 `~/.workbuddy/projects` 本地转录统计（装了客户端并跑过会话的机器才有））
-  - **ChatGPT Plus**（Codex 侧：额度窗口取自 `~/.codex/sessions` 最新 `rate_limits.plan_type=plus` 事件——primary 300 分钟 = 5 小时、secondary 10080 分钟 = 每周，含已用百分比与重置时间；**零网络请求**；模型页按单个模型的限额类型拆分 `·codex` 行。额度页状态行附**月度订阅到期日**（出自 `~/.codex/auth.json` id_token 的订阅 claim，纯本地；Codex 运行时自动续签保持最新）。额度数据时点 = 最近一次 Plus Codex 会话写入的时间，超过 15 分钟 UI 自动标注"数据有延迟"——本地路线里 rate_limits 随每次模型请求落盘，不在 Codex 里发请求就没有更近的数据时点）
-- 预留槽位：智谱 GLM Coding Plan / Z.ai / Kimi——额度接口待接入（切过去会提示），但**模型页用量统计已可追踪**（按各自 provider 前缀过滤）
+- 预留槽位：**Kimi 会员**（最后一位）——额度接口待接入（切过去会提示）；此前独立的 GLM Coding Plan / Z.ai Coding Plan 两页已并入"智谱 GLM"一页
 - 接入新套餐：在 `app/plans.py` 的 `PLAN_DEFS` 注册 + `QUOTA_FETCHERS` 实现对应 fetcher 即可
 
 ### WorkBuddy 凭据获取（免装客户端）
@@ -209,16 +209,16 @@ done
 
 - Cookie 备用线（**同样一键**）：双击 `login_workbuddy_cookie.bat`（或 `python -m app.workbuddy_client --login-cookie`）——弹出内置浏览器窗口，在窗口内登录后自动按域抓取官网 Cookie（只发 workbuddy 域的键、带浏览器 UA，中转域同名键不误收）写入 `workbuddy_cookie`（首次运行自动安装 pywebview，用系统自带 WebView2，不下载浏览器）。手动等价：F12 → Network 任一请求 Copy as cURL → 整段粘进 `workbuddy_cookie`。session 有效期由服务端定，过期重跑本命令即可。refreshToken 线被拒/续期失败时自动启用本线；只配 Cookie 也能独立工作。
 
-## ZCode Start Plan（免费 token）追踪原理
+## 智谱 GLM（Start Plan 免费 token）追踪原理
 
-Start Plan 不是"5 小时/周/月"三窗口，而是**一次性发放的 token 额度**（带到期时间）。余额接口按模型分桶返回（每个模型一个独立 token 池），额度页按模型逐条显示卡片（单池时聚合为一张"总额度 + 到期倒计时"卡片），历史页也是独立的剩余 % 曲线。
+额度页对应套餐「智谱 GLM」（三页合一：Start Plan 额度 + GLM/Z.ai Coding Plan 模型行；保留原 `zcode-start-plan` id 以延续历史数据）。Start Plan 不是"5 小时/周/月"三窗口，而是**一次性发放的 token 额度**（带到期时间）。余额接口按模型分桶返回（每个模型一个独立 token 池），额度页按模型逐条显示卡片（单池时聚合为一张"总额度 + 到期倒计时"卡片），历史页也是独立的剩余 % 曲线。
 
 数据获取同样零侵入，按优先级：
 
 1. **ZCode 桌面端本地日志**（主路径）：桌面客户端的 `[usage-stats]` 模块每约 2 分钟请求一次 `zcode-plan/billing/balance` 余额接口，并把完整响应写入 `~/.zcode/v2/logs/<日期>.log`。本工具解析其中最新一条，拿到与 ZCode 界面同源的 `total/used/remaining units` 与到期时间。**只要 ZCode 桌面端在运行，数据就会自动保持新鲜，无需任何配置。**
 2. **直接请求余额接口**（兜底，日志缺失时）：用 ZCode 本地配置里的 JWT 调 `https://zcode.z.ai/api/v1/zcode-plan/billing/balance`。注意该接口目前对非桌面端请求返回参数错误，属尽力而为的备用路径；也可在 config.json 的 `zcode_token` 手动填入有效 JWT。
 
-模型页统计自动按 ZCode Start Plan 的 provider（`*start-plan` 运行时形态，动态发现）过滤，GLM-5.3-Flash 的每次调用明细都在里面。
+模型页统计自动按"智谱 GLM"的 provider 过滤——Start Plan 免费池（`*start-plan` 运行时形态，动态发现）+ GLM/Z.ai Coding Plan 行（`*coding-plan`），GLM-5.3-Flash 的每次调用明细都在里面。
 
 ## 数据来源（零侵入原理）
 
