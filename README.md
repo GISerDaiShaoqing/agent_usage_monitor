@@ -10,7 +10,7 @@
 - **智谱 GLM**（三页合一）：Start Plan 免费 token（GLM-5.3 / GLM-5.3-Flash 两个 token 池各自的额度与到期）+ GLM/Z.ai Coding Plan 的分模型用量（额度接口待接入）
 - **DeepSeek 平台账户**（经 DSH 零配置复用）：余额（充值主钱包 + 赠币）轮询与历史
 - **WorkBuddy（腾讯 CodeBuddy）**：积分总余额 + 分组明细（官方命名，全 0 组自动隐藏）+ 到期时间（只计存活包，已耗尽死包不污染"最早到期"）（免装客户端：扫码 OAuth refreshToken 长期凭据，官网 Cookie 备用）
-- **ChatGPT Plus**：Codex 的 5 小时 / 每周两个限流窗口 + ChatGPT 登录产生的分模型用量（读 `~/.codex/sessions` 本地 rollout，零网络请求）
+- **ChatGPT Plus**：Codex 的 5 小时 / 每周两个限流窗口 + ChatGPT 登录产生的分模型用量（实时线拉起本地 codex app-server——Codex 自行向后端拉取、与扩展界面同源同值，凭据不经手；rollout 本地解析兜底）
 - 分模型 token 使用统计（ZCode + OpenCode + Codex 本地数据源，另有 daiRH 账本 / DSH 记录 / WorkBuddy 转录作第 4/5/6 源）
 - 预留槽位：智谱 GLM Coding Plan / Z.ai / Kimi 的额度接口待接入，模型页用量已可追踪
 
@@ -165,7 +165,7 @@ python -X utf8 -m app.main       # TUI 仪表盘
 
 - 小部件右键「切换套餐」子菜单逐项直选，或 TUI 按 `s` 循环、设置页下拉选择
 - 当前已实现：
-  - **ChatGPT Plus**（Codex 侧：额度窗口取自 `~/.codex/sessions` 最新 `rate_limits.plan_type=plus` 事件——primary 300 分钟 = 5 小时、secondary 10080 分钟 = 每周，含已用百分比与重置时间；**零网络请求**；模型页按单个模型的限额类型拆分 `·codex` 行。额度页状态行附**月度订阅到期日**（出自 `~/.codex/auth.json` id_token 的订阅 claim，纯本地；Codex 运行时自动续签保持最新）。额度数据时点 = 最近一次 Plus Codex 会话写入的时间，超过 15 分钟 UI 自动标注"数据有延迟"——本地路线里 rate_limits 随每次模型请求落盘，不在 Codex 里发请求就没有更近的数据时点）
+  - **ChatGPT Plus**（Codex 侧，两条线自动择路——**实时线**：拉起本地 codex app-server（stdio JSON-RPC `account/rateLimits/read`，2026-12-19 真机验证）问一次拿实时窗口——Codex 自行向后端拉取，与扩展界面"5 小时剩 89%/每周剩 95%"同源同值，凭据全程 codex 自理、本工具不经手；**本地线兜底**：`~/.codex/sessions` rollout 的 `rate_limits`——primary 300 分钟 = 5 小时、secondary 10080 分钟 = 每周，跨全部 rollout 文件取"带真实窗口的最新事件"（会话会被续写，文件 mtime 序 ≠ 事件时间序；mtime 早于当前最优事件时间的文件提前剪枝）。模型页按单个模型的限额类型拆分 `·codex` 行。额度页状态行附**月度订阅到期日**（出自 `~/.codex/auth.json` id_token 的订阅 claim，纯本地；Codex 运行时自动续签保持最新）。**Codex Desktop 兼容**（2026-12-19 真机）：Desktop（0.179.0-alpha.5.1）把 rollout 的 rate_limits 写成全 null 占位且各状态库/日志均无数值缓存——实时线在此场景是唯一新鲜源；app-server 不可用时停在最近一次带真实窗口的事件上并如实标延迟）
   - **OpenCode Go**（官方 `/usage` 端点）
   - **智谱 GLM**（三页合一，保留原 `zcode-start-plan` id 以延续历史）：Start Plan 免费 token（如 "ZCode Weekend Build" 这类一次性发放额度，详见下一节）+ GLM/Z.ai Coding Plan 的**模型页用量**（额度接口待接入；前缀 `*coding-plan` 已并入本页过滤）；DeepSeek / WorkBuddy / ChatGPT Plus 之后第四位
   - **DeepSeek 平台**（余额 = 充值主钱包 + 赠币钱包，按用付款无窗口；凭据自动取自 DSH 登录态，详见「DSH 数据源与 DeepSeek 平台余额」节）
@@ -268,6 +268,7 @@ done
 | `refresh_interval` | 30 | TUI 刷新间隔（秒） |
 | `provider_filter` | 空 | 空=当前套餐默认；`*`=全部；其它=provider 前缀 |
 | `active_plan` | opencode-go | 当前套餐 |
+| `codex_app_server_cmd` | 空 | 覆盖自动发现的 codex 二进制（ChatGPT Plus 实时额度线用；空=自动找 VS Code 扩展/npm/PATH 里的 codex） |
 | `background_image` | 空 | 小部件背景图路径（填本地图片路径启用换肤；不含于仓库） |
 | `background_dim` | 0.35 | 小部件背景压暗程度 0-1 |
 | `widget_width/height` | 340/210 | 小部件尺寸（px，拖右下角可调，自动保存） |

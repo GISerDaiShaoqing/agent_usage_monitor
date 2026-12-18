@@ -40,6 +40,16 @@ CODEX_AUTH_CANDIDATES = [
 ]
 
 
+def get_codex_app_server_cmd() -> str:
+    """config.json 的 codex_app_server_cmd（空 = 自动发现 codex 二进制）。"""
+    try:
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    v = data.get("codex_app_server_cmd") if isinstance(data, dict) else None
+    return str(v or "").strip()
+
+
 def _r_user_dir(package: str) -> Path:
     """复刻 tools::R_user_dir(package, "data") 的平台落位。
 

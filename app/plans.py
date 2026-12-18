@@ -37,8 +37,9 @@ async def _fetch_workbuddy_credits(api_key: str) -> QuotaSnapshot:
 
 
 async def _fetch_chatgpt_plus(api_key: str) -> QuotaSnapshot:
-    # 参数签名对齐注册表；额度读 ~/.codex 本地 rollout，与 api_key 无关
-    return read_codex_rate_limits()
+    # 参数签名对齐注册表；实时线拉起本地 codex app-server（阻塞秒级，放
+    # 线程跑避免卡 UI），失败自动回退 rollout 本地线；与 api_key 无关
+    return await asyncio.to_thread(read_codex_rate_limits)
 
 
 QUOTA_FETCHERS["zen-go"] = _fetch_zen_go
@@ -80,9 +81,10 @@ PLAN_DEFS: dict[str, PlanDef] = {
         # Codex reader 优先按 rate_limits.plan_type=plus 将模型归入 openai；
         # ChatGPT Plus 页只显示这些 Plus 行及 OpenAI provider 行
         provider_prefixes=("openai",),
-        note="额度窗口与分模型统计均读 ~/.codex/sessions 本地 rollout"
-             "（Codex CLI 运行时写入，跑过会话才有数据），零网络请求",
-        data_source="~/.codex/sessions rollout 的 rate_limits"
+        note="实时线拉起本地 codex app-server（stdio JSON-RPC，Codex 自行"
+             "向后端拉取，与扩展界面同源同值，凭据不经手）；失败回退"
+             "~/.codex/sessions rollout（跑过会话才有数据）",
+        data_source="本地 codex app-server 实时 / rollout rate_limits 兜底"
                     "（5 小时 + 每周窗口）",
     ),
     "opencode-go": PlanDef(
