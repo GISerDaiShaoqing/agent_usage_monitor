@@ -37,10 +37,10 @@ free-packages 的 CycleEndTime（summary 不带时限）；TotalDosage 是累计
 free.Accounts 29 条（plan_base 月度包 1 + 奖励侧签到/拉新 28），已耗尽包
 Status=3 且剩余 0、CycleEndTime 往往最近——到期只计存活包（Status≠3 且
 剩余>0），否则总卡与奖励组的"最早到期"会拖到明天；包→分组归属多级：
-条目显式 kind 字段 → PackageCode 映射（summary.data.Packages）→ 单包
-数值与分组完全一致（组内仅 1 条时）→ grantReason/PackageName 关键词
-兜底（plan_base 包名"Buddy AI个人体验版"没有"基础"字样，纯关键词
-猜不中）。
+条目显式 kind 字段 → PackageCode 映射（summary.data.Packages）→
+grantReason/PackageName 关键词 → 单包数值与分组完全一致（组内仅 1 条时）
+→ 残余认领（只剩一个非零分组没分到包时，剩余存活包全归它——真机奖励
+组即靠此步拿到 2027-01-01）。
 
 凭据仅随请求头发给腾讯官方服务器，不落日志、错误信息不含原文；
 拿不到凭据或业务 code != 0 返回明确 error，绝不写零值。
@@ -607,7 +607,9 @@ def _build_windows(summary: dict,
     """summary + 赠送/付费包 → 总余额卡 + 分组卡（余额型窗口，note 直显）。
     到期只计存活包（Status≠3 且剩余>0）CycleEndTime 的最早值——已耗尽
     死包的 CycleEndTime 往往最近，会污染"最早到期"；取不到时明示
-    "到期未知"。全 0 的分组（model_exclusive/未开通的 addon/赠送）不展示。"""
+    "到期未知"。全 0 的分组（model_exclusive/未开通的 addon/赠送）不展示。
+    分组归属：显式字段/PackageCode/关键词/数值一致多级，仍只有一个非零
+    分组没分到包时认领全部剩余存活包（第二轮兜底）。"""
     live = [p for p in packages if _pkg_alive(p)]
     pkg_dt = [(p, _parse_dt(p.get("CycleEndTime"))) for p in live]
     all_exp = [d for _, d in pkg_dt if d is not None]
@@ -639,6 +641,7 @@ def _build_windows(summary: dict,
                                   or g.get("type") or g.get("name") or i), g))
     gkeys = {k for k, _ in items}
     code_map = _code_kind_map(summary, gkeys)
+    entries: list[tuple[str, dict, float]] = []     # 仅非全 0 分组
     for key, grp in items:
         val = _group_credits(grp)
         if val is None:
@@ -650,7 +653,23 @@ def _build_windows(summary: dict,
             if isinstance(grp, dict) else None
         if val == 0 and gtotal in (0, None) and gused in (0, None):
             continue
-        g_pkgs = _packages_of_group(str(key), items, live, gkeys, code_map)
+        entries.append((str(key), grp, val))
+    # 第一轮：三级归属（显式 kind 字段 → PackageCode 映射 → 关键词 → 数值一致）
+    assigned: dict[str, list[dict]] = {}
+    claimed: set[int] = set()
+    for key, _grp, _val in entries:
+        pkgs = _packages_of_group(key, items, live, gkeys, code_map)
+        assigned[key] = pkgs
+        claimed.update(id(p) for p in pkgs)
+    # 第二轮兜底：只剩一个没分到包的非零分组时，剩余未认领存活包全归它——
+    # 真机（2026-12-18）：plan_base 被数值一致认领后，剩余签到/拉新存活包
+    # 只可能属奖励组（存活签到包无 grantReason，关键词猜不中）
+    rest = [key for key, _grp, _val in entries if not assigned[key]]
+    leftover = [p for p in live if id(p) not in claimed]
+    if len(rest) == 1 and leftover:
+        assigned[rest[0]] = leftover
+    for key, grp, val in entries:
+        g_pkgs = assigned[key]
         g_exp = [d for d in (_parse_dt(p.get("CycleEndTime")) for p in g_pkgs)
                  if d is not None]
         g_earliest = min(g_exp) if g_exp else None
