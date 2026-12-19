@@ -153,7 +153,9 @@ async def fetch_quota(api_key: str = "", timeout: float = 20.0) -> QuotaSnapshot
                          "Accept": "application/json"},
             )
     except httpx.HTTPError as exc:
-        return QuotaSnapshot(windows={}, fetched_at=now, error=f"网络错误: {exc}")
+        # 同 zen_client：异常 str() 为空时界面会只剩"网络错误:"，补类型名
+        return QuotaSnapshot(windows={}, fetched_at=now,
+                             error=f"网络错误: {str(exc) or type(exc).__name__}")
 
     if resp.status_code in (401, 403):
         return QuotaSnapshot(

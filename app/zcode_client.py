@@ -215,7 +215,9 @@ def _fetch_balance_api(token: str) -> QuotaSnapshot:
             timeout=15.0,
         )
     except httpx.HTTPError as exc:
-        return QuotaSnapshot(windows={}, fetched_at=now, error=f"网络错误: {exc}")
+        # 同 zen_client：异常 str() 为空时界面会只剩"网络错误:"，补类型名
+        return QuotaSnapshot(windows={}, fetched_at=now,
+                             error=f"网络错误: {str(exc) or type(exc).__name__}")
     if resp.status_code != 200:
         return QuotaSnapshot(windows={}, fetched_at=now,
                              error=f"HTTP {resp.status_code}（该端点目前仅"

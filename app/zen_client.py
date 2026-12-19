@@ -127,7 +127,10 @@ async def fetch_quota(api_key: str, timeout: float = 15.0) -> QuotaSnapshot:
                          "Accept": "application/json"},
             )
     except httpx.HTTPError as exc:
-        return QuotaSnapshot(windows={}, fetched_at=now, error=f"网络错误: {exc}")
+        # 个别异常（如底层链路被重置）str() 为空，界面会只剩"网络错误:"；
+        # 空时补异常类型名至少能定位到哪一层断的
+        return QuotaSnapshot(windows={}, fetched_at=now,
+                             error=f"网络错误: {str(exc) or type(exc).__name__}")
 
     if resp.status_code == 401:
         return QuotaSnapshot(windows={}, fetched_at=now,
