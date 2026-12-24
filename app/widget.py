@@ -404,7 +404,12 @@ class QuotaWidget:
         last_bar_bottom = y
         for usage in ordered_windows(snap.windows):
             color = self._row_color(usage)
-            if usage.is_note_window:
+            subs = usage.subs
+            if subs:
+                # 多池窗口（Antigravity 双池共用重置线）：剩余列两池连写
+                right = "剩余" + "/".join(
+                    f"{s.remaining_percent:.0f}%" for s in subs)
+            elif usage.is_note_window:
                 # 余额型窗口（DeepSeek 钱包）：金额直显，不渲染"剩余%"语义
                 right = usage.note
             else:
@@ -427,20 +432,51 @@ class QuotaWidget:
             if usage.resets_at is not None:
                 verb = "到期" if usage.name.startswith("grant") else "重置"
                 countdown = fmt_countdown(usage.resets_at, verb=verb)
-            bar_w = max(40, right_x - 12
-                        - (f_small.measure(countdown) + 10
-                           if countdown else 0))
-            bar_top = y + ls9 // 2 + 8
-            used = max(0.0, min(100.0, usage.used_percent))
-            c.create_rectangle(12, bar_top, 12 + bar_w, bar_top + BAR_H,
-                               outline="#444c56", fill="#21262b")
-            c.create_rectangle(12, bar_top, 12 + int(bar_w * used / 100),
-                               bar_top + BAR_H, width=0, fill=color)
-            if countdown:
-                c.create_text(right_x, bar_top + BAR_H // 2, anchor="e",
-                              text=countdown, fill="#8b949e", font=_font(8))
-            y = bar_top + BAR_H + 10 + ls9 // 2
-            last_bar_bottom = bar_top + BAR_H
+            if not subs:
+                bar_w = max(40, right_x - 12
+                            - (f_small.measure(countdown) + 10
+                               if countdown else 0))
+                bar_top = y + ls9 // 2 + 8
+                used = max(0.0, min(100.0, usage.used_percent))
+                c.create_rectangle(12, bar_top, 12 + bar_w, bar_top + BAR_H,
+                                   outline="#444c56", fill="#21262b")
+                c.create_rectangle(12, bar_top, 12 + int(bar_w * used / 100),
+                                   bar_top + BAR_H, width=0, fill=color)
+                if countdown:
+                    c.create_text(right_x, bar_top + BAR_H // 2, anchor="e",
+                                  text=countdown, fill="#8b949e", font=_font(8))
+                y = bar_top + BAR_H + 10 + ls9 // 2
+                last_bar_bottom = bar_top + BAR_H
+            else:
+                # 多池窗口：池分条（label + 独立进度条）紧排在主窗口行下，
+                # 倒计时共用一条、只在第一条池行右端出现；条形起点按本窗
+                # 口最宽的池标签统一，标签不等长时也齐排
+                bar_top = y + ls9 // 2 + 6
+                tag_w = max(f_small.measure(s.label) for s in subs)
+                for i, s in enumerate(subs):
+                    cdown = countdown if i == 0 else ""
+                    sub_color = self._row_color(s)
+                    bar_x = 12 + tag_w + 8
+                    bar_w = max(30, right_x - bar_x
+                                - (f_small.measure(cdown) + 10 if cdown else 0))
+                    used = max(0.0, min(100.0, s.used_percent))
+                    c.create_text(12, bar_top + BAR_H // 2, anchor="w",
+                                  text=s.label, fill=COLOR_DIM, font=_font(8))
+                    c.create_rectangle(bar_x, bar_top, bar_x + bar_w,
+                                       bar_top + BAR_H,
+                                       outline="#444c56", fill="#21262b")
+                    c.create_rectangle(bar_x, bar_top,
+                                       bar_x + int(bar_w * used / 100),
+                                       bar_top + BAR_H, width=0,
+                                       fill=sub_color)
+                    if cdown:
+                        c.create_text(right_x, bar_top + BAR_H // 2,
+                                      anchor="e", text=cdown,
+                                      fill="#8b949e", font=_font(8))
+                    bar_top += BAR_H + 5
+                last_bar_top = bar_top - (BAR_H + 5)
+                y = last_bar_top + BAR_H + 10 + ls9 // 2
+                last_bar_bottom = last_bar_top + BAR_H
 
         # 套餐附注（ChatGPT Plus：月度订阅到期，出自 auth.json 订阅 claim）：
         # 额度行下的一行弱化文本，底栏随之下移

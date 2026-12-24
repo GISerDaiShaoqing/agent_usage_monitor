@@ -91,8 +91,23 @@ class WindowCard(Static):
         lines.append(f"{usage.label} 额度{tag}\n", style=f"bold {color}")
         lines.append(render_bar(usage.used_percent))
         lines.append(f" {usage.used_percent:.0f}%\n", style=color)
+        if usage.subs:
+            # 多池窗口（Antigravity 双池共用重置线）：主条为最差池，
+            # 下行逐池分条（小条 + 已用%）
+            for s in usage.subs:
+                sc = ("red" if s.is_limited or s.is_low
+                      else "yellow" if s.remaining_percent <= 40 else "green")
+                lines.append(f"{s.label} ", style="dim")
+                lines.append(render_bar(s.used_percent))
+                lines.append(f" {s.used_percent:.0f}%\n", style=sc)
         lines.append("剩余 ", style="dim")
-        lines.append(f"{usage.remaining_percent:.0f}%", style=f"bold {color}")
+        if usage.subs:
+            # 与小部件同款连写："剩余100%/100%"（前池序 = subs 序，Gemini 在前）
+            lines.append("/".join(f"{s.remaining_percent:.0f}%"
+                                  for s in usage.subs),
+                         style=f"bold {color}")
+        else:
+            lines.append(f"{usage.remaining_percent:.0f}%", style=f"bold {color}")
         if usage.units_remaining is not None:
             lines.append(f"（{fmt_units(usage.units_remaining)}）", style="dim")
         lines.append("\n", style="default")

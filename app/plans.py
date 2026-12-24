@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Awaitable, Callable
 
 from . import config as cfg
+from .antigravity_client import fetch_quota as fetch_antigravity_quota
 from .deepseek_client import fetch_quota as fetch_deepseek_balance
 from .readers.codex_reader import read_codex_rate_limits
 from .workbuddy_client import fetch_quota as fetch_workbuddy_credits
@@ -36,6 +37,11 @@ async def _fetch_workbuddy_credits(api_key: str) -> QuotaSnapshot:
     return await fetch_workbuddy_credits()
 
 
+async def _fetch_antigravity(api_key: str) -> QuotaSnapshot:
+    # 参数签名对齐注册表；本地语言服务器 RPC 与 api_key 无关
+    return await fetch_antigravity_quota()
+
+
 async def _fetch_chatgpt_plus(api_key: str) -> QuotaSnapshot:
     # 参数签名对齐注册表；实时线拉起本地 codex app-server（阻塞秒级，放
     # 线程跑避免卡 UI），失败自动回退 rollout 本地线；与 api_key 无关
@@ -43,6 +49,7 @@ async def _fetch_chatgpt_plus(api_key: str) -> QuotaSnapshot:
 
 
 QUOTA_FETCHERS["zen-go"] = _fetch_zen_go
+QUOTA_FETCHERS["antigravity"] = _fetch_antigravity
 QUOTA_FETCHERS["zcode-start-plan"] = fetch_zcode_plan_quota
 QUOTA_FETCHERS["deepseek-balance"] = _fetch_deepseek_balance
 QUOTA_FETCHERS["workbuddy-credits"] = _fetch_workbuddy_credits
@@ -86,6 +93,18 @@ PLAN_DEFS: dict[str, PlanDef] = {
              "~/.codex/sessions rollout（跑过会话才有数据）",
         data_source="本地 codex app-server 实时 / rollout rate_limits 兜底"
                     "（5 小时 + 每周窗口）",
+    ),
+    "antigravity": PlanDef(
+        id="antigravity",
+        name="Antigravity",
+        quota_type="antigravity",
+        # 会话 reader 未接入（conversations/*.db 的 protobuf 解析待单独立
+        # 项）；先占位，models 页对本套餐暂空属预期
+        provider_prefixes=("antigravity",),
+        note="本地语言服务器 RPC 实时线（凭据由 LS 持有，零凭据经手）；"
+             "需 Antigravity 桌面端在运行，未开时无数据源",
+        data_source="本地 LS RetrieveUserQuotaSummary（Gemini + Claude/GPT"
+                    " 双池，5 小时 + 每周）",
     ),
     "opencode-go": PlanDef(
         id="opencode-go",

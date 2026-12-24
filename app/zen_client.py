@@ -60,6 +60,10 @@ class WindowUsage:
     resets_at: datetime | None
     units_remaining: int | None = None  # token 池剩余绝对值（Start Plan 分模型窗口有值）
     note: str = ""       # 余额型窗口的自由文本（如 "¥12.35"），无 %"额度"语义
+    # 多池子项（如 Antigravity 的 Gemini / Claude-GPT 双池共用同一重置
+    # 时间线）：主项 used_percent 取最差池、resets_at 取最早，渲染层逐池
+    # 画分条；空 = 单池窗口
+    subs: tuple["WindowUsage", ...] = ()
 
     @property
     def remaining_percent(self) -> float:
