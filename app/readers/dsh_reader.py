@@ -243,12 +243,17 @@ def _parse_event_log(fp: Path, cutoff_ts_ms: int | None,
                 if isinstance(data.get("message"), dict) else {}
             replay = ((src.get("replayState") or {}).get("response") or {}
                       if isinstance(src.get("replayState"), dict) else {})
+            src_model = str(src.get("model") or "")
             provider = str(src.get("provider") or route_provider
                            or DEFAULT_PROVIDER)
-            model = str(replay.get("responseModel") or src.get("model")
+            model = str(replay.get("responseModel") or src_model
                         or route_model or "unknown")
-            # magpie 类网关行按模型前缀重归属并剥前缀
-            provider, model = route_backend_prefix(provider, model)
+            # magpie 类网关行按模型前缀重归属并剥前缀；路由信号用
+            # src.model（网关目录名，带后端前缀）——replay.responseModel
+            # 是 DSH 本地配置名（常为裸名），会遮蔽前缀让路由认不出后端
+            provider, src_routed = route_backend_prefix(provider, src_model)
+            if src_routed != src_model:
+                model = src_routed      # 展示同用剥前缀目录名，与直连行同键
             row = _row_for(agg, provider, normalize_model(model))
             if _add_usage(row, usage):
                 used = True
@@ -308,13 +313,19 @@ def read_dsh_usage(
         event_sid, used = _parse_event_log(
             fp, cutoff_ts_ms, agg, report.warnings)
         if used:
-            covered.add(event_sid or sid)
+            # 目录名 sid 与投影文件名同源；内部 id（fork/续接后会变）
+            # 一并收录兜底——只认内部 id 会让 covered 匹配失效、投影
+            # 整段重复计入（生命周期 steps 双计）
+            covered.add(sid)
+            if event_sid:
+                covered.add(event_sid)
 
     proj_dir = home / "storages" / "session_projcache" / "sessions"
     if proj_dir.is_dir():
         for fp in sorted(proj_dir.glob("session-*.json")):
             sid = fp.stem[len("session-"):]
-            if sid and sid in covered:
+            if sid and (sid in covered
+                        or f"session-{sid}" in covered):
                 continue
             try:
                 data = json.loads(fp.read_text(encoding="utf-8"))
@@ -337,8 +348,12 @@ def read_dsh_usage(
                 .get("lastUsed") or {}
             if not isinstance(last, dict):
                 last = {}
-            model = normalize_model(str(last.get("model") or "unknown"))
-            provider = str(last.get("provider") or DEFAULT_PROVIDER)
+            # magpie 类网关行按模型前缀重归属并剥前缀；须先于 normalize
+            # （归一化会剥掉路由前缀，先归一就认不出后端了）
+            provider, raw_model = route_backend_prefix(
+                str(last.get("provider") or DEFAULT_PROVIDER),
+                str(last.get("model") or "unknown"))
+            model = normalize_model(raw_model)
             row = _row_for(agg, provider, model)
             row.input_uncached += _total_int(totals, "uncachedInputTokens")
             row.cache_read += _total_int(totals, "cacheReadTokens")
