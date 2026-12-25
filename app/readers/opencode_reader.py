@@ -18,6 +18,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+from ..backend_route import route_backend_prefix
 from ..config import OPENCODE_DB_CANDIDATES
 from ..pricing import normalize_model
 from .zcode_reader import ModelUsageRow, UsageReport
@@ -93,6 +94,8 @@ def read_opencode_usage(
             model_id = model.get("id") or (data.get("modelID") or "unknown")
             provider = str(model.get("providerID")
                            or data.get("providerID") or "opencode")
+            # magpie 类网关行按模型前缀重归属并剥前缀
+            provider, model_id = route_backend_prefix(provider, model_id)
             tokens = (data.get("tokens") or {})
             cache = (tokens.get("cache") or {})
             cache_r = max(0, int(cache.get("read") or 0))

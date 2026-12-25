@@ -13,6 +13,7 @@
 - **ChatGPT Plus**：Codex 的 5 小时 / 每周两个限流窗口 + ChatGPT 登录产生的分模型用量（实时线拉起本地 codex app-server——Codex 自行向后端拉取、与扩展界面同源同值，凭据不经手；rollout 本地解析兜底）
 - **Antigravity**（Google 订阅）：5 小时 / 每周两窗口，每窗口下挂 Gemini 与 Claude/GPT 双池分条（剩余列连写"剩余G%/3P%"；本地语言服务器 RPC 实时线，Google 凭据全程由其语言服务器持有、本工具零凭据经手；需桌面端在运行，见「订阅套餐切换」节）
 - 分模型 token 使用统计（ZCode + OpenCode + Codex 本地数据源，另有 daiRH 账本 / DSH 记录 / WorkBuddy 转录作第 4/5/6 源）
+- **本地部署**：自建/非订阅端点调用（实验室 vLLM/Ollama、本地 mock 等）单列一页（最后一位）——不消耗订阅额度、无额度窗口，模型页统计 `local` 桶行
 - 预留槽位：智谱 GLM Coding Plan / Z.ai / Kimi 的额度接口待接入，模型页用量已可追踪
 
 纯只读、零侵入：不改变任何现有配置，不要求 cookie，唯一写入的是本目录下的 `data/snapshots.db`（额度历史快照）与自身 `config.json`。分模型用量统计全部为本机文件的离线解析，零网络；对外网络请求**只有各套餐的官方额度/余额查询**（OpenCode Go `/usage`、ZCode 余额兜底、DeepSeek 余额、WorkBuddy 积分——其中 DeepSeek 复用 DSH 的本地凭据 token、WorkBuddy 用扫码 OAuth 的 refreshToken 或官网 Cookie（二选一，见「订阅套餐切换」节），凭据仅随请求头发给各自官方服务器，不落盘、不转发任何第三方）。ChatGPT Plus / Antigravity 两条实时线更进一步：本工具只连 127.0.0.1 上的本地进程（codex app-server / Antigravity 语言服务器），出网流量由这两个应用按其自身逻辑自理。名字：**Dai = D + AI**（作者 sqdai），Pulse = 额度池的"脉象"，低额度即"心跳报警"（托盘图标绿/黄/红随最紧急窗口变色）。
@@ -132,7 +133,7 @@ python -X utf8 -m app.main       # TUI 仪表盘
 - **右键菜单**：刷新 / 切换套餐（子菜单逐项直选，当前项打点，未接额度接口的套餐标注"额度页待接入"）/ 打开 TUI 仪表盘 / 置顶 / 隐藏 / 退出
 - **隐藏与托盘**（仅 Windows）：右键"隐藏"把部件收起（隐藏期间额度轮询照常），系统托盘常驻小图标（**绿/黄/红圆点 + 白色心率线**）——左键点击显示/隐藏切换，右键弹出部件同款菜单；图标颜色即最紧急窗口的状态（绿正常 / 黄 ≤40% / 红 ≤15% 或限流 / 灰无数据），悬停 tooltip 显示"剩 X%（窗口名）"；退出时图标自动移除
 - **显示内容**：每条额度两行——上行是名称 + 剩余 %（Start Plan 分模型窗口还带剩余 token 数，如 `剩余 100%（3亿）`），下行是进度条 + 行内灰色**重置倒计时**（grant 额度显示"到期"）；剩余 ≤15% 或已限流时条形变红，已过期置灰。多池窗口（Antigravity 双池共用重置线）按窗口合并为一行：剩余列连写两池百分比（如 `剩余100%/100%`，前 Gemini 后 Claude/GPT），行下紧排两条池用量分条（各带池名标签），重置倒计时共用一条、只在首条池行右端出现。Start Plan 的多模型额度按模型逐条分行显示（如 GLM-5.3 / GLM-5.3-Flash 各一行）；ChatGPT Plus 套餐下额度行下方附一行弱化的**月度订阅到期**注记（`Plus 订阅 YYYY-MM-DD HH:MM 到期（剩 N 天）`，出自 auth.json 订阅 claim）
-- **底部信息栏**：左侧为 7 天用量摘要（如 `glm-5.3 123 次 +2 模型（7天）`——次数为各模型请求数之和，只见用量最大那个模型名，其余模型计入 `+N 模型`，逐个明细看 TUI 模型页；超宽自动截断省略；套餐为 chatgpt-plus 时统计 `rate_limits.plan_type=plus` 的 Codex 模型、opencode-go 时统计其余沿用 `session_meta.model_provider` 的 Codex 模型和 daiRH / DSH 走 zen/go 网关的调用；缺少归属标记的旧 Codex 会话沿用 opencode-go；DSH 的调用按其配置归入对应套餐摘要），右下角为最紧急窗口的重置倒计时
+- **底部信息栏**：左侧为 7 天用量摘要（如 `glm-5.3 123 次 +2 模型（7天）`——次数为各模型请求数之和，只见用量最大那个模型名，其余模型计入 `+N 模型`，逐个明细看 TUI 模型页；超宽自动截断省略；套餐为 chatgpt-plus 时统计 `rate_limits.plan_type=plus` 或模型带 `codex/` 路由前缀（网关代跑，如 magpie）的 Codex 模型、opencode-go 时统计其余沿用 `session_meta.model_provider` 的 Codex 模型和 daiRH / DSH 走 zen/go 网关的调用；缺少归属标记的旧 Codex 会话沿用 opencode-go；DSH 的调用按其配置归入对应套餐摘要），右下角为最紧急窗口的重置倒计时
 - 文字尺寸按系统 DPI 缩放自适应排版（高缩放比例下三窗口套餐建议把窗口拉高一些）
 - 60 秒自动刷新；异常会写入 `data/widget_error.log`
 
@@ -149,7 +150,7 @@ python -X utf8 -m app.main       # TUI 仪表盘
 | `q` | 退出 |
 
 - **额度页**：每窗口一张卡片（进度条 + 已用/剩余百分比 + 重置倒计时）；Start Plan 的多模型 token 池各显示一张卡片并附剩余 token 数（如"剩 3亿"）；剩余 ≤15% 或已限流时红色警示
-- **模型页**：模型 × 请求数 / 输入 / 缓存读 / 缓存写 / 输出 / 推理 tokens / 估算花费（USD，无单价表价目的模型显示 `—`）。每行带数据源后缀（`·zcode` = ZCode 本地库 / `·opencode` = OpenCode CLI 本地库 / `·codex` = Codex 本地 rollout / `·daiRH` = daiRH 直连账本 / `·dsh` = DeepSeek Harness 本地记录 / `·workbuddy` = WorkBuddy/CodeBuddy 本地转录），同名模型跨源时一眼可分（如 `glm-5.3-flash ·zcode` 与 `glm-5.3-flash ·daiRH`）。**Codex CLI / 桌面端的 `·codex` 行按模型归属分套餐**：该模型的 `rate_limits.plan_type=plus` 时优先归 ChatGPT Plus；否则按 `session_meta.model_provider` 归类（`opencode-go` 留在 OpenCode Go），缺少标记的旧会话也沿用 OpenCode Go。这样同一 rollout 中不同套餐的模型可以分开。都解析自 `~/.codex/sessions` 本地 rollout，跑过 Codex 会话的机器才有数据。**DSH 行按 provider 归套餐**：DSH 默认直连 `deepseek-account`（只归"DeepSeek 平台"套餐页）；把 DSH 配置成指向 zen/go 网关的自定义 provider 时则归 opencode-go。**`·workbuddy` 行只归 WorkBuddy 套餐**：解析 `~/.workbuddy/projects`（含 `~/.codebuddy/projects`）的本地会话转录，装了客户端并跑过会话的机器才有数据
+- **模型页**：模型 × 请求数 / 输入 / 缓存读 / 缓存写 / 输出 / 推理 tokens / 估算花费（USD，无单价表价目的模型显示 `—`）。每行带数据源后缀（`·zcode` = ZCode 本地库 / `·opencode` = OpenCode CLI 本地库 / `·codex` = Codex 本地 rollout / `·daiRH` = daiRH 直连账本 / `·dsh` = DeepSeek Harness 本地记录 / `·workbuddy` = WorkBuddy/CodeBuddy 本地转录），同名模型跨源时一眼可分（如 `glm-5.3-flash ·zcode` 与 `glm-5.3-flash ·daiRH`）；**同数据源内不同 provider 合并为一行**——同一调用方同一计费方（如 ZCode 直连调用与经 magpie 网关路由的 `opencode-go/*` 行合计为一条 glm-5.3-flash）。**Codex CLI / 桌面端的 `·codex` 行按模型归属分套餐**：该模型的 `rate_limits.plan_type=plus` 时优先归 ChatGPT Plus；`plan_type` 缺失（网关代写 rollout，如 magpie 本地网关全 null 占位）时按模型路由前缀兜底——`codex/` 前缀（网关的 ChatGPT Codex 后端，如 `codex/gpt-6.3-astra`）同样归 ChatGPT Plus 并剥前缀与直连同名行合并；否则按 `session_meta.model_provider` 归类（`opencode-go` 留在 OpenCode Go），缺少标记的旧会话也沿用 OpenCode Go。这样同一 rollout 中不同套餐的模型可以分开。都解析自 `~/.codex/sessions` 本地 rollout，跑过 Codex 会话的机器才有数据。**DSH 行按 provider 归套餐**：DSH 默认直连 `deepseek-account`（只归"DeepSeek 平台"套餐页）；把 DSH 配置成指向 zen/go 网关的自定义 provider 时则归 opencode-go。**`·workbuddy` 行只归 WorkBuddy 套餐**：解析 `~/.workbuddy/projects`（含 `~/.codebuddy/projects`）的本地会话转录，装了客户端并跑过会话的机器才有数据。**magpie 类多后端网关行按模型前缀重归属**（`app/backend_route.py`）：各 agent（ZCode / daiRH / DSH / OpenCode CLI / Codex rollout / VS Code）经网关跑的调用在本地账本里 provider 记的是网关 id，按模型 id 前缀路由到真实计费方并剥前缀与直连同名行合并——`opencode-go/*` 归 OpenCode Go、`deepseek/*` 归 DeepSeek 平台；`codex/*` 的 rollout 行归 ChatGPT Plus（`rate_limits.plan_type=plus` 标记优先；ZCode 侧 gpt 行不路由，rollout 是 Plus 页唯一账本，防双计）
 - **历史页**：剩余 % 随时间 sparkline（App 运行期间按轮询周期记录）
 
 ## 平台支持
@@ -172,7 +173,8 @@ python -X utf8 -m app.main       # TUI 仪表盘
   - **智谱 GLM**（三页合一，保留原 `zcode-start-plan` id 以延续历史）：Start Plan 免费 token（如 "ZCode Weekend Build" 这类一次性发放额度，详见下一节）+ GLM/Z.ai Coding Plan 的**模型页用量**（额度接口待接入；前缀 `*coding-plan` 已并入本页过滤）；ChatGPT Plus / Antigravity / OpenCode Go 之后第四位
   - **DeepSeek 平台**（余额 = 充值主钱包 + 赠币钱包，按用付款无窗口；凭据自动取自 DSH 登录态，详见「DSH 数据源与 DeepSeek 平台余额」节）
   - **WorkBuddy（腾讯 CodeBuddy）**（免装客户端监测积分：`get-user-resource-summary` 出总余额与 CreditGroups 分组（真机五组：基础/赠送/购买/奖励/模型专属，**全 0 组自动隐藏**，标签用官方 `Name`），`get-user-resource-free/paid-packages` 出各包的 `CycleEndTime` 到期——**只计存活包**（已耗尽死包 Status=3/剩余 0 的 CycleEndTime 最近，会把"最早到期"拖到明天），分组归属按"显式字段→PackageCode→关键词→单包数值与分组一致→唯一未认领的非零分组收残余存活包"多级判定（防"体验版"/无 grantReason 的签到包这类猜不中的条目到期缺失），积分卡按分组拆分；凭据可同时配置、自动择路——① 运行 `python -m app.workbuddy_client --login`（或双击 `login_workbuddy.bat`）写入 `workbuddy_refresh_token`（约半年一换，accessToken 自动续期）；② `workbuddy_cookie`（浏览器抓包整段 cURL 粘入，或一键抓取）。refreshToken 线被额度端点拒绝或续期失败时**自动降级** Cookie 线，无需手动切换；`TotalDosage` 是累计消耗不作余额展示，取不到数据报明确错误不写零值。**模型页分模型用量**由 `~/.workbuddy/projects` 本地转录统计（装了客户端并跑过会话的机器才有））
-- 预留槽位：**Kimi 会员**（最后一位）——额度接口待接入（切过去会提示）；此前独立的 GLM Coding Plan / Z.ai Coding Plan 两页已并入"智谱 GLM"一页
+- 预留槽位：**Kimi 会员**（倒数第二）——额度接口待接入（切过去会提示）；此前独立的 GLM Coding Plan / Z.ai Coding Plan 两页已并入"智谱 GLM"一页
+  - **本地部署**（最后一位）：自建/非订阅端点（实验室 vLLM/Ollama、本地 mock 等）单列一页——不消耗订阅额度，无额度窗口（额度区显示说明而非报错）；模型页统计 `local` 桶行（daiRH `base_url` 端点判定产出，见「daiRH 数据源」节）
 - 接入新套餐：在 `app/plans.py` 的 `PLAN_DEFS` 注册 + `QUOTA_FETCHERS` 实现对应 fetcher 即可
 
 ### WorkBuddy 凭据获取（免装客户端）
@@ -242,6 +244,7 @@ done
 - **非必要组件**：不安装 daiRH 完全不影响 DaiPulse——额度页与其余三个本地数据源照常工作；装了 daiRH 则免费多得一层分模型明细。
 - **账本路径可能被自定义**：默认在 `R_user_dir("daiRH","data")/usage/usage.jsonl`（Windows 实测为 `%APPDATA%\R\data\R\daiRH\usage\usage.jsonl`），但 daiRH 支持 `options(daiRH.usage_dir=)` 把目录改到别处——改过之后 DaiPulse 的默认候选路径就读不到了，需把实际路径追加进 `app/config.py` 的 `DAIRH_USAGE_CANDIDATES`。
 - **记账可关、内容克制**：环境变量 `DAIRH_USAGE_LOG=0` 整体关闭 daiRH 记账；账本每行只记 token 数与模型名，不含对话内容；失败请求网关不计费、daiRH 也不落账。
+- **按端点归属**：账本行带 `base_url` 时按端点判定计费方——已知网关域名（opencode.ai 等）归 OpenCode Go；**自建/非订阅端点（实验室 vLLM/Ollama、127.0.0.1 mock 等）归 `local` 桶**，不消耗任何订阅额度、不进各套餐页（模型页 provider 过滤填 `*` 可见）；无 `base_url` 的旧行维持缺省（早期记录全部出自 zen/go 网关期）。模型前缀路由（magpie 目录）优先于端点判定。
 
 ## DSH 数据源与 DeepSeek 平台余额（可选）
 
@@ -306,7 +309,7 @@ run.bat / run.sh / install.bat / install.sh / login_workbuddy.bat / login_workbu
 - **模型页没有 daiRH 行**：确认 daiRH 记账开启（环境变量 `DAIRH_USAGE_LOG` 未设为 0）且 `%APPDATA%\R\data\R\daiRH\usage\usage.jsonl` 存在（用过一次 daiRH 即有）；失败请求网关不计费、daiRH 也不落账，不显示属正常
 - **模型页没有 DSH（·dsh）行**：确认装了 DeepSeek Harness 并在里面跑过会话；`~/.dsh/storages/session_projcache/sessions/` 下有非零 token 的会话投影或 `~/.dsh/sessions/` 下有事件日志；`.zstd` 事件日志需要 Python ≥3.14 或 `pip install zstandard`（缺包时只跳过该文件并提示，投影路径不受影响）；DSH 直连 deepseek-account 的行只在"DeepSeek 平台"套餐页显示，opencode-go 页看不到属正常
 - **DeepSeek 套餐报"未找到 DSH 平台凭据"**：先在 DeepSeek Harness 里登录账户（`~/.dsh/.credentials.yaml` 有 `deepseek-account-platform/default` 的 grant token 即可自动发现）；报"凭据失效"则在 DSH 重新登录一次
-- **模型页没有 Codex 行**：确认 `~/.codex/sessions/` 下有 rollout 会话文件；`rate_limits.plan_type=plus` 的模型查看 chatgpt-plus 套餐，其余按 `session_meta.model_provider` 查看（旧会话缺标记时归 opencode-go）；provider 过滤需匹配对应值（行带 `·codex` 标记）
+- **模型页没有 Codex 行**：确认 `~/.codex/sessions/` 下有 rollout 会话文件；`rate_limits.plan_type=plus` 或模型带 `codex/` 路由前缀的查看 chatgpt-plus 套餐，其余按 `session_meta.model_provider` 查看（旧会话缺标记时归 opencode-go）；provider 过滤需匹配对应值（行带 `·codex` 标记）
 - **ChatGPT Plus 额度页报"未找到 Codex 会话的额度记录"**：rollout 里没有带 `rate_limits` 的 `token_count` 事件——老版本 Codex CLI 不写该结构，升级 Codex 后跑一次会话即可；额度数字是最近一次会话时点的快照，与 Codex 内 `/status` 可能略有滞后，UI 会按数据时点标注"数据有延迟"
 - **TUI 渲染乱码**：换 Windows Terminal 运行
 - **估算花费与官方不同**：单价取自 OpenCode Go 官方文档（`app/pricing.py` 内置，核对于 2026-10-30）；分档模型按低档价、DeepSeek 按谷段价估算，官方价目变动时可在 `app/prices.json` 覆盖修正

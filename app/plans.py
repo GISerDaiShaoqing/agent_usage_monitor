@@ -48,8 +48,17 @@ async def _fetch_chatgpt_plus(api_key: str) -> QuotaSnapshot:
     return await asyncio.to_thread(read_codex_rate_limits)
 
 
+async def _fetch_local(api_key: str) -> QuotaSnapshot:
+    # 本地部署不消耗订阅额度，无额度窗口；给说明性快照（error=None，
+    # 渲染层按说明展示而非报错）
+    return QuotaSnapshot(
+        windows={}, fetched_at=datetime.now(timezone.utc),
+        note="本地部署不消耗订阅额度，无额度窗口；分模型用量见下方模型页")
+
+
 QUOTA_FETCHERS["zen-go"] = _fetch_zen_go
 QUOTA_FETCHERS["antigravity"] = _fetch_antigravity
+QUOTA_FETCHERS["local"] = _fetch_local
 QUOTA_FETCHERS["zcode-start-plan"] = fetch_zcode_plan_quota
 QUOTA_FETCHERS["deepseek-balance"] = _fetch_deepseek_balance
 QUOTA_FETCHERS["workbuddy-credits"] = _fetch_workbuddy_credits
@@ -153,6 +162,18 @@ PLAN_DEFS: dict[str, PlanDef] = {
         quota_type="kimi",
         provider_prefixes=("builtin:kimi",),
         note="额度接口待接入（预留扩展位）",
+    ),
+    "local": PlanDef(
+        id="local",
+        name="本地部署",
+        quota_type="local",
+        # 自建/非订阅端点桶（backend_route.LOCAL_PROVIDER）：daiRH 按
+        # base_url 端点判定产出；DSH/其它账本未来出现同桶行自动并入
+        provider_prefixes=("local",),
+        note="自建/非订阅端点（实验室 vLLM/Ollama、本地 mock 等），"
+             "不消耗任何订阅额度，无额度窗口",
+        data_source="各 agent 本地账本中的非订阅端点调用"
+                    "（模型页 provider 过滤 * 同批可见）",
     ),
 }
 

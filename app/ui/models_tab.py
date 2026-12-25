@@ -9,7 +9,8 @@ from textual.containers import Vertical
 from textual.widgets import DataTable, Static
 
 from ..pricing import Pricing
-from ..readers.zcode_reader import ModelUsageRow, UsageReport
+from ..readers.zcode_reader import (ModelUsageRow, UsageReport,
+                                    merge_usage_rows)
 from .. import config as cfg
 
 TIME_RANGES = [("today", "今天 (1)"), ("7d", "7 天 (2)"),
@@ -118,10 +119,14 @@ class ModelsTab(Vertical):
                 dr.rows = [r for r in dr.rows
                            if any(r.provider.startswith(p) for p in prefixes)]
             elif self._cfg.active_plan == "opencode-go":
+                # daiRH 是 zen/go 直连客户端，provider 缺省 opencode-go，
+                # 与 OpenCode 同源放行（local 桶行不进 Go 页）
                 dr.rows = [r for r in dr.rows
                            if r.provider.startswith("opencode")]
             else:
-                dr.rows = []
+                # 其它套餐按各自前缀放行（如本地部署页收 local 桶行）
+                dr.rows = [r for r in dr.rows
+                           if any(r.provider.startswith(p) for p in prefixes)]
 
         cr = read_codex_usage(since=since, pricing=self._pricing)
         if flt:
@@ -181,25 +186,12 @@ class ModelsTab(Vertical):
         self._render_table()
 
     def _merge(self, *reports: UsageReport) -> list[ModelUsageRow]:
-        agg: dict[tuple[str, str], ModelUsageRow] = {}
-        for rep in reports:
-            for row in rep.rows:
-                # source 入键：同名模型跨数据源（如 glm-5.3-flash 同名出现
-                # 在 ZCode / daiRH）不吞行，各自带后缀展示
-                key = (row.source, row.provider, row.model)
-                dst = agg.get(key)
-                if dst is None:
-                    agg[key] = row
-                    continue
-                dst.requests += row.requests
-                dst.errors += row.errors
-                dst.input_uncached += row.input_uncached
-                dst.cache_read += row.cache_read
-                dst.cache_write += row.cache_write
-                dst.output += row.output
-                dst.reasoning += row.reasoning
-                dst.duration_ms += row.duration_ms
-        return sorted(agg.values(), key=lambda r: r.processed, reverse=True)
+        # source 入键：同名模型跨数据源（如 glm-5.3-flash 同名出现
+        # 在 ZCode / daiRH）不吞行，各自带后缀展示；同源内不同
+        # provider（直连 vs magpie 网关路由）是同一调用方同一计费方，
+        # 合并为一行（见 merge_usage_rows）
+        return merge_usage_rows(
+            [row for rep in reports for row in rep.rows])
 
     def _render_table(self) -> None:
         range_label = dict(TIME_RANGES)[self._range_key]

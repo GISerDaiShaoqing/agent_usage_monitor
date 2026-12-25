@@ -38,6 +38,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from ..backend_route import route_backend_prefix
 from ..config import dsh_home
 from ..pricing import normalize_model
 from .zcode_reader import ModelUsageRow, UsageReport
@@ -246,6 +247,8 @@ def _parse_event_log(fp: Path, cutoff_ts_ms: int | None,
                            or DEFAULT_PROVIDER)
             model = str(replay.get("responseModel") or src.get("model")
                         or route_model or "unknown")
+            # magpie 类网关行按模型前缀重归属并剥前缀
+            provider, model = route_backend_prefix(provider, model)
             row = _row_for(agg, provider, normalize_model(model))
             if _add_usage(row, usage):
                 used = True

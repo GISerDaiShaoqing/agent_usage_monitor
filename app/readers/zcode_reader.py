@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from ..backend_route import route_backend_prefix
 from ..config import ZCODE_DB_CANDIDATES
 from ..pricing import normalize_model, Pricing
 
@@ -38,6 +39,31 @@ class ModelUsageRow:
     def processed(self) -> int:
         return (self.input_uncached + self.cache_read
                 + self.cache_write + self.output)
+
+
+def merge_usage_rows(rows) -> list[ModelUsageRow]:
+    """按 (数据源, 模型) 合并用量行，按总量降序。
+
+    同源内不同 provider（如直连 provider 与 magpie 网关路由后的
+    "opencode-go"）是同一调用方同一计费方，合并为一行；跨数据源
+    （zcode / daiRH / …）不吞行，展示层用 ·后缀区分。
+    """
+    agg: dict[tuple[str, str], ModelUsageRow] = {}
+    for row in rows:
+        key = (row.source, row.model)
+        dst = agg.get(key)
+        if dst is None:
+            agg[key] = row
+            continue
+        dst.requests += row.requests
+        dst.errors += row.errors
+        dst.input_uncached += row.input_uncached
+        dst.cache_read += row.cache_read
+        dst.cache_write += row.cache_write
+        dst.output += row.output
+        dst.reasoning += row.reasoning
+        dst.duration_ms += row.duration_ms
+    return sorted(agg.values(), key=lambda r: r.processed, reverse=True)
 
 
 @dataclass
@@ -120,6 +146,9 @@ def read_zcode_usage(
         cur = conn.execute(query, params)
         for (provider, model_id, status, inp, out, reason,
              cache_w, cache_r, dur_ms) in cur:
+            # magpie 类网关行按模型前缀重归属（须先于前缀过滤）
+            provider, model_id = route_backend_prefix(
+                str(provider or ""), str(model_id or ""))
             if provider_prefixes is not None and provider_prefixes:
                 if not any(str(provider or "").startswith(p)
                            for p in provider_prefixes):

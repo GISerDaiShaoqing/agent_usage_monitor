@@ -24,6 +24,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from ..backend_route import route_dairh_row
 from ..config import DAIRH_USAGE_CANDIDATES
 from ..pricing import normalize_model
 from .zcode_reader import ModelUsageRow, UsageReport
@@ -99,8 +100,14 @@ def read_dairh_usage(
                     continue
                 if cutoff_ms is not None and ts_ms < cutoff_ms:
                     continue
-                model = normalize_model(str(rec.get("model") or "unknown"))
-                provider = str(rec.get("provider") or DEFAULT_PROVIDER)
+                raw_model = str(rec.get("model") or "unknown")
+                # magpie 前缀路由优先；base_url 指向自建/非订阅端点的
+                # （实验室 vLLM/Ollama、127.0.0.1 mock 等）归 local 桶
+                # ——不消耗任何订阅额度，从各套餐页消失（过滤 "*" 可见）
+                provider, raw_model = route_dairh_row(
+                    str(rec.get("provider") or ""), raw_model,
+                    str(rec.get("base_url") or ""))
+                model = normalize_model(raw_model)
                 row = agg.get((provider, model))
                 if row is None:
                     row = agg[(provider, model)] = ModelUsageRow(

@@ -147,10 +147,18 @@ class QuotaTab(Vertical):
     async def update_snapshot(self, snap: QuotaSnapshot, plan=None) -> None:
         plan_name = plan.name if plan is not None else ""
         if not snap.ok:
-            err = Text(f"❌ {snap.error}", style="bold red")
-            if plan_name:
-                err.append(f"（套餐: {plan_name}）", style="dim")
-            self._status.update(err)
+            if snap.error:
+                err = Text(f"❌ {snap.error}", style="bold red")
+                if plan_name:
+                    err.append(f"（套餐: {plan_name}）", style="dim")
+                self._status.update(err)
+            else:
+                # 无窗口但无错误（如本地部署页）：说明性信息，非报错
+                note = getattr(snap, "note", "") or "该套餐没有额度窗口"
+                info = Text(f"ℹ️ {note}", style="dim")
+                if plan_name:
+                    info.append(f"（套餐: {plan_name}）", style="dim")
+                self._status.update(info)
             for card in self._cards.values():
                 card.set_usage(None)
             return

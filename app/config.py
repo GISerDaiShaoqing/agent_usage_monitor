@@ -218,8 +218,11 @@ def discover_provider_ids() -> tuple[str, ...]:
 
     1) provider_config.json 中 providerId 以 opencode-go 开头的
     2) v2/config.json 自定义 provider 中 baseURL 含 opencode.ai/zen/go 的（含 UUID id）
+
+    "opencode-go" 恒在首位：magpie 类网关行按模型前缀重归属后的
+    provider 就是这个裸值（app/backend_route.py），要能命中过滤。
     """
-    ids: list[str] = []
+    ids: list[str] = ["opencode-go"]
     try:
         data = json.loads(ZCODE_PROVIDER_CONFIG.read_text(encoding="utf-8"))
         rules_cfg = data.get("config", {}).get("providerConfigRules", {})
@@ -238,7 +241,7 @@ def discover_provider_ids() -> tuple[str, ...]:
                 ids.append(str(pid))
     except (OSError, ValueError):
         pass
-    return tuple(dict.fromkeys(ids)) or ("opencode-go",)
+    return tuple(dict.fromkeys(ids))
 
 
 def find_db() -> tuple[Path | None, Path | None]:

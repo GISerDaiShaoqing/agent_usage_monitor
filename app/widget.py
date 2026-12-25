@@ -158,7 +158,7 @@ class QuotaWidget:
             time.sleep(60)
 
     def _model_summary(self) -> str:
-        from .readers.zcode_reader import read_zcode_usage
+        from .readers.zcode_reader import merge_usage_rows, read_zcode_usage
         since = datetime.now(timezone.utc) - timedelta(days=7)
         try:
             rep = read_zcode_usage(
@@ -227,9 +227,19 @@ class QuotaWidget:
                                if r.provider.startswith("openai")]
             except Exception:
                 pass
+        elif self.plan.id == "local":
+            # 自建/非订阅端点（daiRH base_url 判定的 local 桶）；其它
+            # 账本未来出现 local 行时在此追加
+            try:
+                from .readers.dairh_reader import read_dairh_usage
+                rows = rows + [r for r in read_dairh_usage(since=since).rows
+                               if r.provider == "local"]
+            except Exception:
+                pass
         if not rows:
             return "7 天暂无用量"
-        rows = sorted(rows, key=lambda r: r.processed, reverse=True)
+        # 同源不同 provider（直连 vs magpie 网关路由）合并，与模型页一致
+        rows = merge_usage_rows(rows)
         total_req = sum(r.requests for r in rows)
         top = rows[0]
         extra = f" +{len(rows) - 1} 模型" if len(rows) > 1 else ""
@@ -390,9 +400,15 @@ class QuotaWidget:
         err = self._data[2] if self._data else None
 
         if err or snap is None or not snap.ok:
-            msg = (err or (snap.error if snap else "加载中…"))
+            if err or snap is None:
+                msg, msg_fill = (err or "加载中…"), COLOR_WARN
+            elif snap.error:
+                msg, msg_fill = snap.error, COLOR_WARN
+            else:
+                # 无窗口但无错误（如本地部署页）：说明而非报错
+                msg, msg_fill = (snap.note or "该套餐没有额度窗口"), COLOR_DIM
             c.create_text(w // 2, h // 2 - 8, text=str(msg)[:46],
-                          fill=COLOR_WARN, font=_font(9))
+                          fill=msg_fill, font=_font(9))
             self._draw_box(w, 132)
             self._draw_grip(w, h)
             return

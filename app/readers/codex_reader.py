@@ -126,6 +126,7 @@ def _parse_rollout(fp: Path, since: datetime | None,
     provider = "codex"  # 旧 rollout 缺 model_provider 时保留原 opencode-go 归属
     file_agg: dict[tuple[str, str], ModelUsageRow] = {}
     plus_models: set[str] = set()
+    codex_routed: set[str] = set()   # 模型 id 带 codex/ 前缀（网关按后端路由）
     prev_total: dict | None = None
     saw_record = False
     try:
@@ -153,6 +154,15 @@ def _parse_rollout(fp: Path, since: datetime | None,
                 elif rtype == "turn_context":
                     m = str((rec.get("payload") or {}).get("model") or "")
                     if m:
+                        if m.startswith("codex/"):
+                            # magpie 类本地网关按后端前缀路由模型（codex/ =
+                            # chatgpt.com/backend-api/codex，计 ChatGPT Plus，
+                            # 与扩展界面同一额度池）；展示剥前缀，与直连
+                            # Codex 的同名行合并
+                            bare = m[len("codex/"):]
+                            codex_routed.add(norm(bare) if norm is not None
+                                             else bare)
+                            m = bare
                         model = norm(m) if norm is not None else m
                 elif rtype == "token_usage_record":
                     saw_record = True
@@ -192,8 +202,13 @@ def _parse_rollout(fp: Path, since: datetime | None,
 
     # rate_limits.plan_type 是模型实际订阅归属信号，比 session_meta 的
     # provider 更具体：Codex 可在同一会话中混用 Plus 与自定义 provider。
+    # plan_type 缺失（网关代写 rollout，如 magpie 全 null 占位）时按模型
+    # 路由前缀兜底：codex/ 前缀 = ChatGPT Codex 后端 = Plus 计费。
     for row in file_agg.values():
-        target_provider = "openai" if row.model in plus_models else row.provider
+        if row.model in plus_models or row.model in codex_routed:
+            target_provider = "openai"
+        else:
+            target_provider = row.provider
         dst = _row_for(agg, row.model, target_provider)
         dst.requests += row.requests
         dst.errors += row.errors
