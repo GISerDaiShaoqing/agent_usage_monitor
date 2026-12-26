@@ -210,14 +210,6 @@ class QuotaWidget:
                                if r.provider.startswith("deepseek")]
             except Exception:
                 pass
-        elif self.plan.id == "workbuddy-credits":
-            # WorkBuddy 本地转录（~/.workbuddy/projects）：装了客户端并
-            # 跑过会话的机器才有数据；provider 固定 workbuddy
-            try:
-                from .readers.workbuddy_reader import read_workbuddy_usage
-                rows = rows + read_workbuddy_usage(since=since).rows
-            except Exception:
-                pass
         elif self.plan.id == "chatgpt-plus":
             # Codex rollout 中 rate_limits.plan_type=plus 的 ChatGPT 请求
             try:
@@ -234,6 +226,21 @@ class QuotaWidget:
                 from .readers.dairh_reader import read_dairh_usage
                 rows = rows + [r for r in read_dairh_usage(since=since).rows
                                if r.provider == "local"]
+            except Exception:
+                pass
+        if self.plan.id in ("workbuddy-credits", "opencode-go",
+                            "deepseek-balance", "chatgpt-plus"):
+            # WorkBuddy 本地转录（~/.workbuddy/projects）：装了客户端并
+            # 跑过会话的机器才有数据；直连行 provider 固定 workbuddy
+            # （归 WorkBuddy 套餐），经 magpie 路由的行已在 reader 内按
+            # 前缀重归属，按当前套餐前缀放行（置于套餐分支之后：一个
+            # reader 服务多个套餐，塞进 elif 链会被前序分支截走）
+            try:
+                from .readers.workbuddy_reader import read_workbuddy_usage
+                prefs = plans.plan_provider_prefixes(self.plan.id)
+                rows = rows + [r for r in read_workbuddy_usage(since=since).rows
+                               if prefs and any(r.provider.startswith(p)
+                                                for p in prefs)]
             except Exception:
                 pass
         if not rows:

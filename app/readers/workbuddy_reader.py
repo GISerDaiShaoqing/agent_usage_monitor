@@ -20,6 +20,12 @@ CODEBUDDY_CONFIG_DIR 环境变量重定向时优先（config.workbuddy_project_r
     限定作用域）渐进更新，分量取最大值——与 Claude 系适配器同构；
   - 老 workbuddy.db（SQLite）不解析：其 used 是上下文占用而非 token 累计。
 
+归属：直连调用 provider 固定 "workbuddy"（积分计费）；经 magpie 类网关
+的调用转录里记的是路由模型名（如 opencode-go/deepseek-v4.1-flash，
+function_call 行 model 只在 providerData 上），按模型前缀重归属并剥前缀
+（须先于 normalize——归一化会剥掉路由前缀，先归一就认不出后端了），
+WorkBuddy 原生模型经网关的 workbuddy/* 前缀同样剥掉、计费不变。
+
 零侵入：只读，绝不写入。只记 token 与模型名，不含对话内容。
 """
 from __future__ import annotations
@@ -28,6 +34,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from ..backend_route import route_backend_prefix
 from ..config import workbuddy_project_roots
 from ..pricing import normalize_model
 from .zcode_reader import ModelUsageRow, UsageReport
@@ -160,6 +167,10 @@ def read_workbuddy_usage(since: datetime | None = None,
                 pd = pd if isinstance(pd, dict) else {}
                 model = str((message or {}).get("model") or pd.get("model")
                             or "unknown")
+                # magpie 类网关行按模型前缀重归属并剥前缀；须先于
+                # normalize（归一化会剥掉路由前缀，先归一就认不出后端了）
+                provider, _raw = route_backend_prefix(DEFAULT_PROVIDER, model)
+                model = normalize_model(_raw)
                 ident_scope = str(rec.get("sessionId") or fp)
                 ident_id = str(pd.get("messageId") or pd.get("traceId")
                                or rec.get("id") or "")
@@ -169,20 +180,20 @@ def read_workbuddy_usage(since: datetime | None = None,
                 comps = _components(usage)
                 prev = identities.get(key)
                 if prev is None:
-                    identities[key] = (normalize_model(model), ts or 0, comps)
+                    identities[key] = (provider, model, ts or 0, comps)
                 else:
-                    m0, ts0, c0 = prev
+                    p0, m0, ts0, c0 = prev
                     identities[key] = (
-                        m0 if m0 != "unknown" else normalize_model(model),
+                        p0 if m0 != "unknown" else provider,
+                        m0 if m0 != "unknown" else model,
                         max(ts0, ts or 0),
                         tuple(max(a, b) for a, b in zip(c0, comps)))
     agg: dict[tuple[str, str], ModelUsageRow] = {}
-    for _key, (model, _ts, comps) in identities.items():
-        key = (DEFAULT_PROVIDER, model)
+    for _key, (provider, model, _ts, comps) in identities.items():
+        key = (provider, model)
         row = agg.get(key)
         if row is None:
-            row = agg[key] = ModelUsageRow(model=model,
-                                           provider=DEFAULT_PROVIDER,
+            row = agg[key] = ModelUsageRow(model=model, provider=provider,
                                            source="workbuddy")
         row.requests += 1
         row.input_uncached += comps[0]

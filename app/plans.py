@@ -149,8 +149,9 @@ PLAN_DEFS: dict[str, PlanDef] = {
         name="WorkBuddy（腾讯 CodeBuddy）",
         quota_type="workbuddy-credits",
         # 本地用量 reader（~/.workbuddy/projects JSONL）已接入：模型页统计
-        # 装了客户端并跑过会话的机器上的分模型 token；前缀与 reader 的
-        # provider "workbuddy" 对齐
+        # 装了客户端并跑过会话的机器上的分模型 token；前缀对齐 reader 的
+        # 直连 provider（workbuddy/codebuddy）——经 magpie 网关路由的行
+        # 已在 reader 内重归属到 opencode-go 等计费方，不落本套餐
         provider_prefixes=("workbuddy", "codebuddy"),
         note="免装客户端：扫码 refreshToken 主线 / Cookie 应急；模型页统计"
              "~/.workbuddy 本地转录（装了客户端才有）",

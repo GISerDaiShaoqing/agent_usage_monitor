@@ -156,17 +156,15 @@ class ModelsTab(Vertical):
             else:
                 ds.rows = [r for r in ds.rows
                            if any(r.provider.startswith(p) for p in prefixes)]
-        # WorkBuddy/CodeBuddy 本地转录（~/.workbuddy/projects）：provider
-        # 固定 workbuddy，只归 WorkBuddy 套餐；其它套餐下为空属预期
+        # WorkBuddy/CodeBuddy 本地转录（~/.workbuddy/projects）：直连调用
+        # provider 固定 workbuddy/codebuddy（积分计费，归 WorkBuddy 套餐）；
+        # 经 magpie 路由的调用已在 reader 内按模型前缀重归属并剥前缀
+        # （opencode-go/deepseek-account/openai/workbuddy），统一按当前
+        # 套餐前缀放行——与其它数据源同一规则
         wb = read_workbuddy_usage(since=since, pricing=self._pricing)
         if prefixes is not None:
-            if flt:
-                wb.rows = [r for r in wb.rows
-                           if any(r.provider.startswith(p) for p in prefixes)]
-            elif self._cfg.active_plan == "workbuddy-credits":
-                pass
-            else:
-                wb.rows = []
+            wb.rows = [r for r in wb.rows
+                       if any(r.provider.startswith(p) for p in prefixes)]
         reports = [zr, or_]
         if dr.rows:
             reports.append(dr)
@@ -215,7 +213,8 @@ class ModelsTab(Vertical):
             # （如 glm-5.3-flash）跨源出现时一眼可分
             suffix = {"": " ·zcode", "codex": " ·codex",
                       "opencode": " ·opencode", "dairh": " ·daiRH",
-                      "dsh": " ·dsh"}.get(r.source, "")
+                      "dsh": " ·dsh", "workbuddy": " ·workbuddy",
+                      }.get(r.source, "")
             if suffix:
                 model_text.append(suffix, style="dim")
             if r.errors:

@@ -23,6 +23,9 @@ BACKEND_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (
     ("codex/", "openai"),               # ChatGPT Plus（Codex 后端）
     ("opencode-go/", "opencode-go"),    # OpenCode Go（zen/go 网关）
     ("deepseek/", "deepseek-account"),  # DeepSeek 平台
+    # 网关目录也把 WorkBuddy 原生模型挂了出来（workbuddy/hy4flash-free）：
+    # 其他 agent 经网关调用消耗 WorkBuddy 积分，剥前缀与直连行同键合并
+    ("workbuddy/", "workbuddy"),
 )
 
 
