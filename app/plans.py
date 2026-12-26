@@ -49,11 +49,22 @@ async def _fetch_chatgpt_plus(api_key: str) -> QuotaSnapshot:
 
 
 async def _fetch_local(api_key: str) -> QuotaSnapshot:
-    # 本地部署不消耗订阅额度，无额度窗口；给说明性快照（error=None，
-    # 渲染层按说明展示而非报错）
+    # 本地部署不消耗订阅额度，无额度窗口；快照带本地调用统计（daiRH
+    # 账本按 base_url 判定的 local 桶，全时段累计，零网络），渲染层
+    # 据此画统计视图而非灰字说明。其它账本未来出现 local 行时在此并入
+    def _collect() -> dict:
+        from .readers.dairh_reader import read_dairh_usage
+        rows = [r for r in read_dairh_usage().rows if r.provider == "local"]
+        top = sorted(rows, key=lambda r: r.requests, reverse=True)[:5]
+        return {"tokens": sum(r.processed for r in rows),
+                "requests": sum(r.requests for r in rows),
+                "top": [(r.model, r.requests, r.processed) for r in top]}
+
+    stats = await asyncio.to_thread(_collect)
     return QuotaSnapshot(
         windows={}, fetched_at=datetime.now(timezone.utc),
-        note="本地部署不消耗订阅额度，无额度窗口；分模型用量见下方模型页")
+        note="本地部署不消耗订阅额度，无额度窗口；分模型用量见模型页",
+        stats=stats)
 
 
 QUOTA_FETCHERS["zen-go"] = _fetch_zen_go
@@ -172,7 +183,7 @@ PLAN_DEFS: dict[str, PlanDef] = {
         # base_url 端点判定产出；DSH/其它账本未来出现同桶行自动并入
         provider_prefixes=("local",),
         note="自建/非订阅端点（实验室 vLLM/Ollama、本地 mock 等），"
-             "不消耗任何订阅额度，无额度窗口",
+             "不消耗任何订阅额度，无额度窗口；额度页/小部件显示累计用量统计",
         data_source="各 agent 本地账本中的非订阅端点调用"
                     "（模型页 provider 过滤 * 同批可见）",
     ),

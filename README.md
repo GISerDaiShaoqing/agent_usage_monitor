@@ -13,7 +13,7 @@
 - **ChatGPT Plus**：Codex 的 5 小时 / 每周两个限流窗口 + ChatGPT 登录产生的分模型用量（实时线拉起本地 codex app-server——Codex 自行向后端拉取、与扩展界面同源同值，凭据不经手；rollout 本地解析兜底）
 - **Antigravity**（Google 订阅）：5 小时 / 每周两窗口，每窗口下挂 Gemini 与 Claude/GPT 双池分条（剩余列连写"剩余G%/3P%"；本地语言服务器 RPC 实时线，Google 凭据全程由其语言服务器持有、本工具零凭据经手；需桌面端在运行，见「订阅套餐切换」节）
 - 分模型 token 使用统计（ZCode + OpenCode + Codex 本地数据源，另有 daiRH 账本 / DSH 记录 / WorkBuddy 转录作第 4/5/6 源）
-- **本地部署**：自建/非订阅端点调用（实验室 vLLM/Ollama、本地 mock 等）单列一页（最后一位）——不消耗订阅额度、无额度窗口，模型页统计 `local` 桶行
+- **本地部署**：自建/非订阅端点调用（实验室 vLLM/Ollama、本地 mock 等）单列一页（最后一位）——不消耗订阅额度、无额度窗口，额度页/小部件改为累计统计视图（全时段累计 token、调用次数，小部件正文画按调用次数占比的模型饼图：Top5+其他、图例带占比与次数，托盘/图标用中性蓝而非告警色），模型页统计 `local` 桶行
 - 预留槽位：智谱 GLM Coding Plan / Z.ai / Kimi 的额度接口待接入，模型页用量已可追踪
 
 纯只读、零侵入：不改变任何现有配置，不要求 cookie，唯一写入的是本目录下的 `data/snapshots.db`（额度历史快照）与自身 `config.json`。分模型用量统计全部为本机文件的离线解析，零网络；对外网络请求**只有各套餐的官方额度/余额查询**（OpenCode Go `/usage`、ZCode 余额兜底、DeepSeek 余额、WorkBuddy 积分——其中 DeepSeek 复用 DSH 的本地凭据 token、WorkBuddy 用扫码 OAuth 的 refreshToken 或官网 Cookie（二选一，见「订阅套餐切换」节），凭据仅随请求头发给各自官方服务器，不落盘、不转发任何第三方）。ChatGPT Plus / Antigravity 两条实时线更进一步：本工具只连 127.0.0.1 上的本地进程（codex app-server / Antigravity 语言服务器），出网流量由这两个应用按其自身逻辑自理。名字：**Dai = D + AI**（作者 sqdai），Pulse = 额度池的"脉象"，低额度即"心跳报警"（托盘图标绿/黄/红随最紧急窗口变色）。
@@ -174,7 +174,7 @@ python -X utf8 -m app.main       # TUI 仪表盘
   - **DeepSeek 平台**（余额 = 充值主钱包 + 赠币钱包，按用付款无窗口；凭据自动取自 DSH 登录态，详见「DSH 数据源与 DeepSeek 平台余额」节）
   - **WorkBuddy（腾讯 CodeBuddy）**（免装客户端监测积分：`get-user-resource-summary` 出总余额与 CreditGroups 分组（真机五组：基础/赠送/购买/奖励/模型专属，**全 0 组自动隐藏**，标签用官方 `Name`），`get-user-resource-free/paid-packages` 出各包的 `CycleEndTime` 到期——**只计存活包**（已耗尽死包 Status=3/剩余 0 的 CycleEndTime 最近，会把"最早到期"拖到明天），分组归属按"显式字段→PackageCode→关键词→单包数值与分组一致→唯一未认领的非零分组收残余存活包"多级判定（防"体验版"/无 grantReason 的签到包这类猜不中的条目到期缺失），积分卡按分组拆分；凭据可同时配置、自动择路——① 运行 `python -m app.workbuddy_client --login`（或双击 `login_workbuddy.bat`）写入 `workbuddy_refresh_token`（约半年一换，accessToken 自动续期）；② `workbuddy_cookie`（浏览器抓包整段 cURL 粘入，或一键抓取）。refreshToken 线被额度端点拒绝或续期失败时**自动降级** Cookie 线，无需手动切换；`TotalDosage` 是累计消耗不作余额展示，取不到数据报明确错误不写零值。**模型页分模型用量**由 `~/.workbuddy/projects` 本地转录统计（装了客户端并跑过会话的机器才有）：直连行归本套餐，经 magpie 路由的行（`opencode-go/*` 等前缀）已在 reader 内按前缀重归属到对应套餐页）
 - 预留槽位：**Kimi 会员**（倒数第二）——额度接口待接入（切过去会提示）；此前独立的 GLM Coding Plan / Z.ai Coding Plan 两页已并入"智谱 GLM"一页
-  - **本地部署**（最后一位）：自建/非订阅端点（实验室 vLLM/Ollama、本地 mock 等）单列一页——不消耗订阅额度，无额度窗口（额度区显示说明而非报错）；模型页统计 `local` 桶行（daiRH `base_url` 端点判定产出，见「daiRH 数据源」节）
+  - **本地部署**（最后一位）：自建/非订阅端点（实验室 vLLM/Ollama、本地 mock 等）单列一页——不消耗订阅额度，无额度窗口；不渲染灰字说明而改为**累计统计视图**：TUI 为累计 token/调用次数 + Top5 模型条形排行（调用次数占比，行标次数），小部件正文额外画**按调用次数占比的模型饼图**（Top5+其他、图例带占比与次数；数据均出自 daiRH `base_url` 端点判定的 `local` 桶，零网络；托盘/小图标用中性蓝表示"无告警语义"而非灰的"数据不可用"）；模型页统计 `local` 桶行（见「daiRH 数据源」节）
 - 接入新套餐：在 `app/plans.py` 的 `PLAN_DEFS` 注册 + `QUOTA_FETCHERS` 实现对应 fetcher 即可
 
 ### WorkBuddy 凭据获取（免装客户端）

@@ -22,6 +22,7 @@ from PIL import Image, ImageTk
 
 from . import config as cfg
 from . import plans
+from .ui.models_tab import human_tokens
 from .ui.quota_tab import fmt_countdown
 from .zen_client import QuotaSnapshot, WindowUsage, fmt_units, ordered_windows
 
@@ -39,6 +40,10 @@ COLOR_DIM = "#9aa4ae"
 COLOR_WARN = "#ff4d4f"
 COLOR_MID = "#faad14"
 COLOR_OK = "#52c41a"
+COLOR_ACCENT = "#58a6ff"     # 中性信息蓝（本地部署页等无告警语义处）
+# 本地部署页饼图配色（Top5 轮取，"其他"固定灰）
+PIE_COLORS = ("#58a6ff", "#3fb950", "#d29922", "#bc8cff", "#f778ba")
+PIE_OTHER = "#8b949e"
 
 
 def _ui_font_family() -> str:
@@ -306,6 +311,14 @@ class QuotaWidget:
         """托盘图标（颜色, tooltip）：取剩余最少的窗口。"""
         grey = "#8b949e"
         snap = self._data[0] if self._data else None
+        if snap is not None and snap.error is None and not snap.windows \
+                and getattr(snap, "stats", None):
+            # 本地部署页：无额度概念，托盘用中性蓝而非"数据不可用"灰
+            st = snap.stats
+            tip = (f"{PRODUCT_NAME}｜本地部署 累计"
+                   f"{human_tokens(int(st.get('tokens') or 0))} tokens"
+                   f" · {int(st.get('requests') or 0):,} 次")
+            return COLOR_ACCENT, tip
         if snap is None or not snap.ok or not snap.windows:
             return grey, f"{PRODUCT_NAME}（数据不可用）"
         u = min(snap.windows.values(), key=lambda w: w.remaining_percent)
@@ -411,8 +424,13 @@ class QuotaWidget:
                 msg, msg_fill = (err or "加载中…"), COLOR_WARN
             elif snap.error:
                 msg, msg_fill = snap.error, COLOR_WARN
+            elif getattr(snap, "stats", None):
+                # 无窗口但带统计（本地部署页）：统计视图，非灰字说明
+                self._draw_box(w, self._draw_local_stats(snap))
+                self._draw_grip(w, h)
+                return
             else:
-                # 无窗口但无错误（如本地部署页）：说明而非报错
+                # 无窗口且无统计：说明而非报错
                 msg, msg_fill = (snap.note or "该套餐没有额度窗口"), COLOR_DIM
             c.create_text(w // 2, h // 2 - 8, text=str(msg)[:46],
                           fill=msg_fill, font=_font(9))
@@ -541,6 +559,81 @@ class QuotaWidget:
                           anchor="e", text=countdown, fill="#8b949e",
                           font=_font(8))
         self._draw_grip(w, h)
+
+    def _draw_local_stats(self, snap: QuotaSnapshot) -> int:
+        """本地部署页正文：累计统计 + 按调用次数占比的模型饼图（Top5 +
+        其他，图例含占比与次数）。返回内容区底边（供换肤边框收口）。"""
+        st = getattr(snap, "stats", None) or {}
+        c = self.canvas
+        w, h = self._w, self._h
+        right_x = w - GRIP - 8
+        y = 48
+        c.create_text(w // 2, y, text="本地部署 · 无固定额度窗口",
+                      fill=COLOR_DIM, font=_font(9))
+        y += 20
+        c.create_text(w // 2, y,
+                      text=f"累计 {human_tokens(int(st.get('tokens') or 0))}"
+                           f" tokens · {int(st.get('requests') or 0):,} 次调用",
+                      fill=COLOR_FG, font=_font(10, True))
+        top = [(str(m), int(n)) for m, n, _t in (st.get("top") or []) if n > 0]
+        if not top:
+            c.create_text(w // 2, y + 26,
+                          text="暂无本地调用记录（跑一次即有）",
+                          fill=COLOR_DIM, font=_font(9))
+            return y + 40
+        import tkinter.font as tkfont
+        f8 = tkfont.Font(font=_font(8))
+        total_req = max(1, int(st.get("requests") or 0))
+        entries = [(m, n, n * 100.0 / total_req,
+                    PIE_COLORS[i % len(PIE_COLORS)])
+                   for i, (m, n) in enumerate(top)]
+        other_req = total_req - sum(n for _m, n, _p, _c in entries)
+        if other_req > total_req * 0.005:      # 碎片份额并成"其他"
+            entries.append(("其他", other_req,
+                            other_req * 100.0 / total_req, PIE_OTHER))
+        yb = y + 20
+        d = max(44, min(78, h - yb - GRIP - 10))
+        cx, cy = 12 + d / 2, yb + d / 2
+        start = 90.0                 # 12 点钟起，顺时针切（tk 角度逆时针为正）
+        for i, (_m, n, _pct, color) in enumerate(entries):
+            if len(entries) == 1:    # 单模型：整圆免拼缝
+                c.create_oval(cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2,
+                              fill=entries[0][3], outline="")
+                break
+            ext = 360.0 * n / total_req
+            if i == len(entries) - 1:
+                ext = start + 270.0  # 末片收口到整圈，防取整留缝
+            if ext < 0.5:
+                # 亚像素小片必须跳过：tk/GDI 画 pieslice 时两径向点几乎
+                # 重合会退化成整圆填充（实拍验证，正负 extent 同病），
+                # 最后一片近 0° 会把整个饼盖成自己的颜色
+                start -= ext
+                continue
+            c.create_arc(cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2,
+                         start=start, extent=-ext, style="pieslice",
+                         fill=color, outline="#161b22", width=1)
+            start -= ext
+        # 图例：色块 + 模型 占比% · N 次（模型名按剩余宽截断，数值保全）
+        legend_x = 12 + d + 12
+        text_x = legend_x + 14
+        avail = max(20, right_x - text_x)
+        row_h = 15
+        ly = cy - len(entries) * row_h / 2 + row_h / 2
+        bottom = yb + d
+        for m, n, pct, color in entries:
+            c.create_rectangle(legend_x, ly - 4, legend_x + 9, ly + 5,
+                               fill=color, outline="")
+            tail = f" {pct:.0f}% · {n:,} 次"
+            name = m
+            while name and f8.measure(name + "…") > max(10, avail
+                                                        - f8.measure(tail)):
+                name = name[:-1]
+            disp = (name + "…") if name != m else m
+            c.create_text(text_x, ly, anchor="w", text=disp + tail,
+                          fill=COLOR_FG, font=_font(8))
+            bottom = max(bottom, ly + 8)
+            ly += row_h
+        return bottom
 
     def _draw_bg(self, w: int, h: int) -> None:
         path = self.cfg.background_image

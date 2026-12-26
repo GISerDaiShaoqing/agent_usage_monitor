@@ -1,4 +1,4 @@
-"""额度页：5小时 / 每周 / 每月 三窗口卡片。"""
+"""额度页：窗口卡片（5小时 / 每周 / 每月）；无窗口套餐（本地部署）为统计卡。"""
 from __future__ import annotations
 
 import re
@@ -8,6 +8,7 @@ from rich.text import Text
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Static
 
+from .models_tab import human_tokens
 from ..zen_client import QuotaSnapshot, WindowUsage, fmt_units, ordered_windows
 
 BAR_WIDTH = 24
@@ -120,6 +121,37 @@ class WindowCard(Static):
         self.update(lines)
 
 
+class LocalStatsCard(Static):
+    """本地部署页统计卡：无额度窗口，画累计 token / 调用次数 + Top5 模型
+    条形（调用次数占比）。
+
+    数据来自快照 stats（daiRH 账本 local 桶全时段累计，零网络）；与
+    WindowCard 一样按套餐切换整卡重建，不跨页复用。
+    """
+
+    def set_stats(self, snap: QuotaSnapshot, plan_name: str = "") -> None:
+        st = getattr(snap, "stats", None) or {}
+        lines = Text()
+        lines.append("本地部署 · 累计用量\n", style="bold")
+        lines.append(f"{human_tokens(int(st.get('tokens') or 0))} tokens"
+                     f" · {int(st.get('requests') or 0):,} 次调用\n",
+                     style="cyan")
+        top = [(str(m), int(n), int(t)) for m, n, t in (st.get("top") or [])]
+        if top:
+            max_req = max(n for _m, n, _t in top) or 1
+            for model, n, _t in top[:5]:
+                name = model if len(model) <= 22 else model[:21] + "…"
+                lines.append(f"{name:<22}", style="dim")
+                lines.append(render_bar(max(4.0, n / max_req * 100.0),
+                                        BAR_WIDTH - 8))
+                lines.append(f" {n:,} 次\n", style="cyan")
+        else:
+            lines.append("暂无本地调用记录（跑一次即有）\n", style="dim")
+        if plan_name:
+            lines.append(f"\n{plan_name}", style="rgb(140,150,160)")
+        self.update(lines)
+
+
 class QuotaTab(Vertical):
     def compose(self):
         self._cards: dict[str, WindowCard] = {}
@@ -144,29 +176,46 @@ class QuotaTab(Vertical):
         if cards:
             await container.mount(*cards)
 
+    async def _rebuild_local_card(self) -> None:
+        """本地部署页：单张统计卡替换窗口卡片。"""
+        container = self.query_one("#quota-cards")
+        await container.remove_children()
+        card = LocalStatsCard(id="card-local-stats")
+        self._cards = {"local-stats": card}
+        await container.mount(card)
+
     async def update_snapshot(self, snap: QuotaSnapshot, plan=None) -> None:
         plan_name = plan.name if plan is not None else ""
-        if not snap.ok:
+        stats = getattr(snap, "stats", None)
+        if not snap.ok and (snap.error or not stats):
             if snap.error:
                 err = Text(f"❌ {snap.error}", style="bold red")
                 if plan_name:
                     err.append(f"（套餐: {plan_name}）", style="dim")
                 self._status.update(err)
             else:
-                # 无窗口但无错误（如本地部署页）：说明性信息，非报错
+                # 无窗口且无统计：说明性信息，非报错
                 note = getattr(snap, "note", "") or "该套餐没有额度窗口"
                 info = Text(f"ℹ️ {note}", style="dim")
                 if plan_name:
                     info.append(f"（套餐: {plan_name}）", style="dim")
                 self._status.update(info)
+            if "local-stats" in self._cards:
+                # 从本地页切回窗口套餐：恢复三张默认卡片再置空
+                await self._rebuild_cards(["rolling", "weekly", "monthly"])
             for card in self._cards.values():
                 card.set_usage(None)
             return
-        names = [u.name for u in ordered_windows(snap.windows)]
-        if names != list(self._cards):
-            await self._rebuild_cards(names)
-        for name, card in self._cards.items():
-            card.set_usage(snap.windows.get(name), plan_name)
+        if snap.ok:
+            names = [u.name for u in ordered_windows(snap.windows)]
+            if names != list(self._cards):
+                await self._rebuild_cards(names)
+            for name, card in self._cards.items():
+                card.set_usage(snap.windows.get(name), plan_name)
+        else:
+            # 本地部署页：无窗口有统计 → 单卡统计视图
+            await self._rebuild_local_card()
+            self._cards["local-stats"].set_stats(snap, plan_name)
         fetched_dt = snap.fetched_at.astimezone()
         if fetched_dt.date() == datetime.now().date():
             fetched = fetched_dt.strftime("%H:%M:%S")

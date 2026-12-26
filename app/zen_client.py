@@ -89,6 +89,9 @@ class QuotaSnapshot:
     fetched_at: datetime
     error: str | None = None
     note: str = ""       # 套餐级附注（如 ChatGPT Plus 订阅到期日），额度页状态行展示
+    # 无窗口套餐的统计块（本地部署页）：{"tokens": int, "requests": int,
+    # "top": [(model, requests), ...]}，渲染层据此画统计视图而非灰字说明
+    stats: dict | None = None
 
     @property
     def ok(self) -> bool:
