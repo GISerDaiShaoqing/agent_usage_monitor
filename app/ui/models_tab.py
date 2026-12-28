@@ -80,6 +80,7 @@ class ModelsTab(Vertical):
         from ..readers.codex_reader import read_codex_usage
         from ..readers.dsh_reader import read_dsh_usage
         from ..readers.workbuddy_reader import read_workbuddy_usage
+        from ..readers.antigravity_reader import read_antigravity_usage
         from .. import plans as plans_mod
 
         since = self._since()
@@ -165,6 +166,13 @@ class ModelsTab(Vertical):
         if prefixes is not None:
             wb.rows = [r for r in wb.rows
                        if any(r.provider.startswith(p) for p in prefixes)]
+        # Antigravity 本地会话库（~/.gemini/antigravity/conversations）：
+        # 额度线走 LS RPC，分模型 token 出本地账本；provider 固定
+        # antigravity，只归 Antigravity 套餐
+        ar = read_antigravity_usage(since=since)
+        if prefixes is not None:
+            ar.rows = [r for r in ar.rows
+                       if any(r.provider.startswith(p) for p in prefixes)]
         reports = [zr, or_]
         if dr.rows:
             reports.append(dr)
@@ -174,6 +182,8 @@ class ModelsTab(Vertical):
             reports.append(ds)
         if wb.rows:
             reports.append(wb)
+        if ar.rows:
+            reports.append(ar)
         self._rows = self._merge(*reports)
         self._warnings = zr.warnings + or_.warnings
         if flt or self._cfg.active_plan == "opencode-go" or dr.rows or cr.rows \
@@ -181,6 +191,8 @@ class ModelsTab(Vertical):
             self._warnings += dr.warnings + cr.warnings + ds.warnings
         if self._cfg.active_plan == "workbuddy-credits" or wb.rows:
             self._warnings += wb.warnings
+        if self._cfg.active_plan == "antigravity" or ar.rows:
+            self._warnings += ar.warnings
         self._render_table()
 
     def _merge(self, *reports: UsageReport) -> list[ModelUsageRow]:
@@ -214,6 +226,7 @@ class ModelsTab(Vertical):
             suffix = {"": " ·zcode", "codex": " ·codex",
                       "opencode": " ·opencode", "dairh": " ·daiRH",
                       "dsh": " ·dsh", "workbuddy": " ·workbuddy",
+                      "antigravity": " ·antigravity",
                       }.get(r.source, "")
             if suffix:
                 model_text.append(suffix, style="dim")

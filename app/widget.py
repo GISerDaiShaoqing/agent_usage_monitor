@@ -224,6 +224,14 @@ class QuotaWidget:
                                if r.provider.startswith("openai")]
             except Exception:
                 pass
+        elif self.plan.id == "antigravity":
+            # Antigravity 分模型统计：本地会话库（conversations/*.db 的
+            # gen_metadata protobuf）；额度线是 LS RPC，这里是 token 账本
+            try:
+                from .readers.antigravity_reader import read_antigravity_usage
+                rows = rows + read_antigravity_usage(since=since).rows
+            except Exception:
+                pass
         elif self.plan.id == "local":
             # 自建/非订阅端点（daiRH base_url 判定的 local 桶）；其它
             # 账本未来出现 local 行时在此追加
