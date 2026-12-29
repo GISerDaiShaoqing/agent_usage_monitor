@@ -16,10 +16,12 @@ Models & Usage 页）。
   3) 响应归一：response.groups[].buckets[]，见 _windows_from_quota_summary
 
 窗口语义（与官方内置 plans-and-billing.md 同源）：个人订阅为 5 小时 +
-每周双窗口；Gemini 池与第三方 Claude/GPT 池（3p-*）共用同一重置时间
-线，按窗口合并为一条主窗口 + subs 池分项——渲染层逐池画分条，剩余列
-显示"剩余G%/3P%"（前 Gemini 后 Claude/GPT）。LS 未运行（桌面端没开）
-时无数据源 → 快照报"未运行"。
+每周双窗口；Gemini 池与第三方 Claude/GPT 池（3p-*）按窗口合并为一条
+主窗口 + subs 池分项——渲染层逐池画分条，剩余列显示"剩余G%/3P%"
+（前 Gemini 后 Claude/GPT）。两池重置时间线可能分叉（模型重置后实测
+5h 差 3 小时、每周差 5 天）：主窗口 resets_at 取最早到期池，subs 各带
+自身 reset 供 TUI 逐池分列。LS 未运行（桌面端没开）时无数据源 →
+快照报"未运行"。
 """
 from __future__ import annotations
 
@@ -104,10 +106,10 @@ def _windows_from_quota_summary(data: dict) -> dict[str, WindowUsage]:
 
     形状（2.43.1 实测）：response.groups[].buckets[]，bucket 含
     bucketId/window/remainingFraction/resetTime；对齐 metrik 解析的
-    防御式写法（多键名候选、disabled 跳过）。双池（Gemini + 3p）共用
-    同一重置时间线 → 按 window 合并为一条主窗口 + subs 池分项（渲染层
-    逐池画条，剩余列"剩余G%/3P%"）；无 window 标记的 bucket 保持原名
-    单条。
+    防御式写法（多键名候选、disabled 跳过）。双池（Gemini + 3p）按
+    window 合并为一条主窗口 + subs 池分项（渲染层逐池画条，剩余列
+    "剩余G%/3P%"）；两池 resetTime 可能不同，主窗口取最早到期；
+    无 window 标记的 bucket 保持原名单条。
     """
     groups = ((data.get("response") or {}).get("groups")
               or data.get("groups") or [])
@@ -143,15 +145,17 @@ def _windows_from_quota_summary(data: dict) -> dict[str, WindowUsage]:
     for window, entries in pools.items():
         entries.sort(key=lambda e: _POOL_ORDER.get(e[0], 99))
         subs = tuple(s for _, s in entries)
+        # 两池重置线可能分叉（模型重置后实测 5h 差 3 小时、每周差 5 天）：
+        # 主窗口倒计时取最早到期的池（按最紧的算），各池自身 reset 留在
+        # subs 里供 TUI 逐池分列
+        resets = [s.resets_at for s in subs if s.resets_at is not None]
         windows[window] = WindowUsage(
             name=window,
             label=WINDOW_LABELS.get(window, window),
             status=("rate-limited" if any(s.status == "rate-limited"
                                           for s in subs) else "ok"),
             used_percent=max(s.used_percent for s in subs),
-            # 双池共用重置线；万一不同取最早的重置，倒计时按最紧的算
-            resets_at=next((s.resets_at for s in subs
-                            if s.resets_at is not None), None),
+            resets_at=min(resets) if resets else None,
             subs=subs)
     windows.update(singles)
     return windows

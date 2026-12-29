@@ -64,6 +64,13 @@ def fmt_countdown(resets_at: datetime | None, now: datetime | None = None,
     return f"{minutes}分钟后{verb}"
 
 
+def pool_color(s: WindowUsage) -> str:
+    """多池分条/剩余分色的共用配色（与单池窗口行同语义，分叉的池红、
+    偏紧黄、其余绿）。"""
+    return ("red" if s.is_limited or s.is_low
+            else "yellow" if s.remaining_percent <= 40 else "green")
+
+
 class WindowCard(Static):
     """单个额度窗口卡片。"""
 
@@ -92,30 +99,49 @@ class WindowCard(Static):
         lines.append(f"{usage.label} 额度{tag}\n", style=f"bold {color}")
         lines.append(render_bar(usage.used_percent))
         lines.append(f" {usage.used_percent:.0f}%\n", style=color)
+        verb = "到期" if usage.name.startswith("grant") else "重置"
+        # 多池窗口（Antigravity 双池）：主条为最差池，下行逐池分条（小条
+        # + 已用%）；两池重置线分叉后（模型重置后实测不同时重置）逐池
+        # 倒计时跟在各自分条后，不再单列主倒计时；相同时仍走单条免重复
+        split_resets = (usage.subs is not None
+                        and len({s.resets_at for s in usage.subs}) > 1)
         if usage.subs:
-            # 多池窗口（Antigravity 双池共用重置线）：主条为最差池，
-            # 下行逐池分条（小条 + 已用%）
             for s in usage.subs:
-                sc = ("red" if s.is_limited or s.is_low
-                      else "yellow" if s.remaining_percent <= 40 else "green")
+                sc = pool_color(s)
                 lines.append(f"{s.label} ", style="dim")
                 lines.append(render_bar(s.used_percent))
-                lines.append(f" {s.used_percent:.0f}%\n", style=sc)
-        lines.append("剩余 ", style="dim")
+                lines.append(f" {s.used_percent:.0f}%", style=sc)
+                if split_resets:
+                    lines.append(f" · {fmt_countdown(s.resets_at, verb=verb)}",
+                                 style="dim")
+                lines.append("\n")
+        # "剩余"是两池共用前缀：只在两池状态一致时随该状态着色，混合
+        # 状态保持中性弱化（单池窗口恒弱化）——与小部件同规则
         if usage.subs:
-            # 与小部件同款连写："剩余100%/100%"（前池序 = subs 序，Gemini 在前）
-            lines.append("/".join(f"{s.remaining_percent:.0f}%"
-                                  for s in usage.subs),
-                         style=f"bold {color}")
+            pcs = [pool_color(s) for s in usage.subs]
+            lab_style = f"bold {pcs[0]}" if len(set(pcs)) == 1 else "dim"
+        else:
+            lab_style = "dim"
+        lines.append("剩余 ", style=lab_style)
+        if usage.subs:
+            # 与小部件同款逐池分色："剩余 72%/0%"（前池序 = subs 序，
+            # Gemini 在前）
+            for i, s in enumerate(usage.subs):
+                if i:
+                    lines.append("/", style="dim")
+                lines.append(f"{s.remaining_percent:.0f}%",
+                             style=f"bold {pool_color(s)}")
         else:
             lines.append(f"{usage.remaining_percent:.0f}%", style=f"bold {color}")
         if usage.units_remaining is not None:
             lines.append(f"（{fmt_units(usage.units_remaining)}）", style="dim")
-        lines.append("\n", style="default")
-        verb = "到期" if usage.name.startswith("grant") else "重置"
-        lines.append(fmt_countdown(usage.resets_at, verb=verb), style="dim")
-        if usage.is_limited:
+        if usage.is_limited and split_resets:
             lines.append("  已限流", style="bold red")
+        if not split_resets:
+            lines.append("\n", style="default")
+            lines.append(fmt_countdown(usage.resets_at, verb=verb), style="dim")
+            if usage.is_limited:
+                lines.append("  已限流", style="bold red")
         if plan_name:
             lines.append(f"\n{plan_name}", style="rgb(140,150,160)")
         self.update(lines)
