@@ -316,7 +316,13 @@ class QuotaWidget:
             pass
 
     def _tray_state(self) -> tuple[str, str]:
-        """托盘图标（颜色, tooltip）：取剩余最少的窗口。"""
+        """托盘图标（颜色, tooltip）：取剩余最少的窗口。
+
+        双池窗口（Antigravity Gem/C/G）两池状态一致才随该状态着色，
+        不一致（如一绿一红）用中性蓝——单取最差池会把"半池告急"放大
+        成整页告急；灰（已过期）也参与一致判定（两池都灰 → 灰）。
+        单池窗口没有 subs，退化成原行为，其他套餐不受影响。
+        """
         grey = "#8b949e"
         snap = self._data[0] if self._data else None
         if snap is not None and snap.error is None and not snap.windows \
@@ -331,6 +337,9 @@ class QuotaWidget:
             return grey, f"{PRODUCT_NAME}（数据不可用）"
         u = min(snap.windows.values(), key=lambda w: w.remaining_percent)
         tip = f"{PRODUCT_NAME}｜剩 {u.remaining_percent:.0f}%（{u.label}）"
+        if u.subs:
+            cs = {self._row_color(s) for s in u.subs}
+            return (cs.pop() if len(cs) == 1 else COLOR_ACCENT, tip)
         return self._row_color(u), tip
 
     def _toggle_hidden(self) -> None:
