@@ -47,6 +47,7 @@ class ModelsTab(Vertical):
         self._rows: list[ModelUsageRow] = []
         self._warnings: list[str] = []
         self._load_gen = 0
+        self._collecting = False
 
     def compose(self):
         self._header = Static("", id="models-header")
@@ -68,19 +69,30 @@ class ModelsTab(Vertical):
             self.refresh_data()
 
     def refresh_data(self) -> None:
+        # main._ui_tick 每个刷新周期都会调：在途收集未完成时直接跳过，
+        # 不重启 worker——run_worker(exclusive=True) 会取消在途收集，而
+        # 一次收集（antigravity 冷解析约 1s）可能长于轮询间隔，被逐次
+        # 取消的结果是表格永远渲染不出来（_rows 恒空）。跳过时落在下
+        # 一周期/显式切换补上，在途结果照常落地。
+        if self._collecting:
+            return
+        self._collecting = True
         self._load_gen += 1
         self.run_worker(self._load_worker(self._load_gen), exclusive=True,
                         group="models-load")
 
     async def _load_worker(self, gen: int) -> None:
         try:
-            rows, warnings = await asyncio.to_thread(self._collect_rows)
-        except Exception as exc:                      # 读取层异常兜底
-            rows, warnings = [], [f"读取失败：{exc}"]
-        if gen != self._load_gen:
-            return                                    # 过期结果丢弃
-        self._rows, self._warnings = rows, warnings
-        self._render_table()
+            try:
+                rows, warnings = await asyncio.to_thread(self._collect_rows)
+            except Exception as exc:                  # 读取层异常兜底
+                rows, warnings = [], [f"读取失败：{exc}"]
+            if gen != self._load_gen:
+                return                                # 过期结果丢弃
+            self._rows, self._warnings = rows, warnings
+            self._render_table()
+        finally:
+            self._collecting = False    # worker 被取消/异常也能复原
 
     def _since(self) -> Optional[datetime]:
         now = datetime.now(timezone.utc)
