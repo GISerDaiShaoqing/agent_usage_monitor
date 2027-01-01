@@ -1,13 +1,13 @@
 """ZCode 用量数据源：只读解析 ~/.zcode/cli/db/db.sqlite 的 model_usage 表。
 
-零侵入原则：绝不写入该库。并发安全策略：先尝试只读连接（WAL 并发读，
-原生 Windows 稳定）；失败则拷贝 db + wal 到临时目录再读。
+零侵入原则：绝不写入该库。读取统一走 dbread.read_live_db——WAL 库并发
+只读直连（零复制、源库零副作用）；瞬时锁抖动有限重试，永久性错误直接
+上报；全程不做任何文件复制（见 readers/dbread.py，修复旧版 ocgo_*
+临时副本泄漏，且不引入裸拷贝的一致性隐患）。
 """
 from __future__ import annotations
 
-import shutil
 import sqlite3
-import tempfile
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -16,6 +16,7 @@ from pathlib import Path
 from ..backend_route import route_backend_prefix
 from ..config import ZCODE_DB_CANDIDATES
 from ..pricing import normalize_model, Pricing
+from . import dbread
 
 # 本工具关注的 provider 前缀（OpenCode Go 相关）。空集合 = 不过滤。
 OPENCODE_GO_PREFIXES = ("opencode-go",)
@@ -80,35 +81,6 @@ class UsageReport:
                 f"（来源: {Path(self.source).name if self.source else '无'}）")
 
 
-def _connect_readonly(db_path: Path) -> sqlite3.Connection:
-    """只读连接；immutable 不可用（会漏 WAL 数据），常规 ro 即可。"""
-    return sqlite3.connect(
-        f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=5.0
-    )
-
-
-def _copy_and_open(db_path: Path) -> sqlite3.Connection:
-    """拷贝 db + -wal + -shm 到临时目录后打开（主库被锁时的兜底）。"""
-    tmp_dir = Path(tempfile.mkdtemp(prefix="ocgo_"))
-    dst = tmp_dir / db_path.name
-    shutil.copy2(db_path, dst)
-    for suffix in ("-wal", "-shm"):
-        side = db_path.with_name(db_path.name + suffix)
-        if side.exists():
-            shutil.copy2(side, dst.with_name(dst.name + suffix))
-    return sqlite3.connect(dst)
-
-
-def _open_db(db_path: Path, warnings: list[str]) -> sqlite3.Connection:
-    try:
-        conn = _connect_readonly(db_path)
-        conn.execute("SELECT 1 FROM model_usage LIMIT 1").fetchone()
-        return conn
-    except sqlite3.Error as exc:
-        warnings.append(f"只读打开失败（{exc}），改用临时副本")
-        return _copy_and_open(db_path)
-
-
 def read_zcode_usage(
     since: datetime | None = None,
     provider_prefixes: tuple[str, ...] | None = OPENCODE_GO_PREFIXES,
@@ -130,8 +102,7 @@ def read_zcode_usage(
     if since is not None:
         cutoff_ms = int(since.timestamp() * 1000)
 
-    conn = _open_db(db_path, report.warnings)
-    try:
+    def _query(conn: sqlite3.Connection) -> tuple[list[ModelUsageRow], int]:
         query = """
             SELECT provider_id, model_id, status,
                    input_tokens, output_tokens, reasoning_tokens,
@@ -140,10 +111,9 @@ def read_zcode_usage(
             FROM model_usage
             WHERE COALESCE(completed_at, started_at) >= COALESCE(?, 0)
         """
-        params: list = [cutoff_ms]
         agg: dict[tuple[str, str], ModelUsageRow] = {}
 
-        cur = conn.execute(query, params)
+        cur = conn.execute(query, [cutoff_ms])
         for (provider, model_id, status, inp, out, reason,
              cache_w, cache_r, dur_ms) in cur:
             # magpie 类网关行按模型前缀重归属（须先于前缀过滤）
@@ -174,10 +144,13 @@ def read_zcode_usage(
                 row.requests += 1
             else:
                 row.errors += 1
+        rows = sorted(agg.values(), key=lambda r: r.processed, reverse=True)
+        return rows, sum(r.requests for r in rows)
 
-        report.rows = sorted(agg.values(),
-                             key=lambda r: r.processed, reverse=True)
-        report.total_requests = sum(r.requests for r in report.rows)
-    finally:
-        conn.close()
+    try:
+        report.rows, report.total_requests = dbread.read_live_db(db_path, _query)
+    except dbread.DBReadError as exc:
+        # 源库暂时不可读（锁死/损坏/schema 变化）：告警并空手而归，
+        # 不显示成"用量归零"，下一轮刷新自动重试
+        report.warnings.append(f"ZCode 数据库暂时不可读：{exc}")
     return report

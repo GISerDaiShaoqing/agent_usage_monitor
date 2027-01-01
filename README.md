@@ -16,7 +16,7 @@
 - **本地部署**：自建/非订阅端点调用（实验室 vLLM/Ollama、本地 mock 等）单列一页（最后一位）——不消耗订阅额度、无额度窗口，额度页/小部件改为累计统计视图（全时段累计 token、调用次数，小部件正文画按调用次数占比的模型饼图：Top5+其他、图例带占比与次数，托盘/图标用中性蓝而非告警色），模型页统计 `local` 桶行
 - 预留槽位：智谱 GLM Coding Plan / Z.ai / Kimi 的额度接口待接入，模型页用量已可追踪
 
-纯只读、零侵入：不改变任何现有配置，不要求 cookie，唯一写入的是本目录下的 `data/snapshots.db`（额度历史快照）与自身 `config.json`。分模型用量统计全部为本机文件的离线解析，零网络；对外网络请求**只有各套餐的官方额度/余额查询**（OpenCode Go `/usage`、ZCode 余额兜底、DeepSeek 余额、WorkBuddy 积分——其中 DeepSeek 复用 DSH 的本地凭据 token、WorkBuddy 用扫码 OAuth 的 refreshToken 或官网 Cookie（二选一，见「订阅套餐切换」节），凭据仅随请求头发给各自官方服务器，不落盘、不转发任何第三方）。ChatGPT Plus / Antigravity 两条实时线更进一步：本工具只连 127.0.0.1 上的本地进程（codex app-server / Antigravity 语言服务器），出网流量由这两个应用按其自身逻辑自理。名字：**Dai = D + AI**（作者 sqdai），Pulse = 额度池的"脉象"，低额度即"心跳报警"（托盘图标绿/黄/红随最紧急窗口变色）。
+纯只读、零侵入：不改变任何现有配置，不要求 cookie，唯一写入的是本目录下的 `data/snapshots.db`（额度历史快照）与自身 `config.json`。分模型用量统计全部为本机文件的离线解析，零网络；对外网络请求**只有各套餐的官方额度/余额查询**（OpenCode Go `/usage`、ZCode 余额兜底、DeepSeek 余额、WorkBuddy 积分——其中 DeepSeek 复用 DSH 的本地凭据 token、WorkBuddy 用扫码 OAuth 的 refreshToken 或官网 Cookie（二选一，见「订阅套餐切换」节），凭据仅随请求头发给各自官方服务器，不落盘、不转发任何第三方）。ChatGPT Plus / Antigravity 两条实时线更进一步：本工具只连 127.0.0.1 上的本地进程（codex app-server / Antigravity 语言服务器），出网流量由这两个应用按其自身逻辑自理。**SQLite 读取层**（`app/readers/dbread.py`）：一律 WAL 只读直连（`mode=ro` + `query_only`，**全程零文件复制**、源库零副作用、不 checkpoint），单次读内多条 SELECT 落在同一个只读事务（不会读到写入中间的不一致状态）；瞬时锁抖动有限重试（首次等满 busy_timeout，重试改短超时快探，锁死单库封顶 ~2.6s），永久性错误（缺表/缺字段/损坏）立即上报不重试；读取失败由上层沿用上次成功结果并告警，不显示成归零，也**不产生任何临时文件**（历史版本曾把整库逐轮拷到 `%TEMP%\ocgo_*` 造成磁盘泄漏——两代修复后彻底取消文件复制；遗留目录用 `python tools/cleanup_ocgo_temp.py` 先 dry-run 预览再 `--apply` 清理）。名字：**Dai = D + AI**（作者 sqdai），Pulse = 额度池的"脉象"，低额度即"心跳报警"（托盘图标绿/黄/红随最紧急窗口变色）。
 
 | 项目    | 信息                                                         |
 |:--------|:-------------------------------------------------------------|
@@ -168,7 +168,7 @@ python -X utf8 -m app.main       # TUI 仪表盘
 - 小部件右键「切换套餐」子菜单逐项直选，或 TUI 按 `s` 循环、设置页下拉选择
 - 当前已实现：
   - **ChatGPT Plus**（Codex 侧，两条线自动择路——**实时线**：拉起本地 codex app-server（stdio JSON-RPC `account/rateLimits/read`，2026-12-19 真机验证）问一次拿实时窗口——Codex 自行向后端拉取，与扩展界面"5 小时剩 89%/每周剩 95%"同源同值，凭据全程 codex 自理、本工具不经手；**本地线兜底**：`~/.codex/sessions` rollout 的 `rate_limits`——primary 300 分钟 = 5 小时、secondary 10080 分钟 = 每周，跨全部 rollout 文件取"带真实窗口的最新事件"（会话会被续写，文件 mtime 序 ≠ 事件时间序；mtime 早于当前最优事件时间的文件提前剪枝）。模型页按单个模型的限额类型拆分 `·codex` 行。额度页状态行附**月度订阅到期日**（出自 `~/.codex/auth.json` id_token 的订阅 claim，纯本地；Codex 运行时自动续签保持最新）。**Codex Desktop 兼容**（2026-12-19 真机）：Desktop（0.179.0-alpha.5.1）把 rollout 的 rate_limits 写成全 null 占位且各状态库/日志均无数值缓存——实时线在此场景是唯一新鲜源；app-server 不可用时停在最近一次带真实窗口的事件上并如实标延迟）
-  - **Antigravity**（Google 订阅，套餐第二位，2026-12-24 真机接入）：本地语言服务器 RPC `RetrieveUserQuotaSummary`。桌面端（Electron + Go 语言服务器）的额度真值由 LS 实时向 Google 后端拉取、**本地不落任何配额数据**，监测器经 `~/.gemini/antigravity/daemon/hub_*.json`（LS 每次启动重写，含端口 + CSRF）发现本地 LS 并直接询问（127.0.0.1 + `X-Codeium-Csrf-Token` 头）——Google 凭据全程由 LS 持有、本工具零凭据经手（流量等价于在 Antigravity 里打开一次 Models & Usage 页）。**Gemini 池 + Claude/GPT 第三方池**（`3p-*`）按窗口合并为 5 小时 / 每周两行：剩余列逐池分色"剩余G%/3P%"（与各池分条同色；"剩余"前缀两池同状态才随色、混合保持中性），行下逐池画**等长**分条并**逐池倒计时**（重置线分叉时各池一条，同线共用一条；小部件/TUI 同规则）——两池重置时间线可能分叉（模型重置后实测 5 小时窗差 3 小时、每周窗差 5 天），底部信息栏/托盘的紧急倒计时取最早到期池；池名用等长简写 **Gem / C/G** 且条形起点按最宽标签对齐；单池缺失时自动退化为普通单条窗口。**前提：Antigravity 桌面端在运行**——没开时无数据源（显示"未运行"），LS 连后端网络波动时显示"暂时取不到额度"等下一轮自动重试。**分模型用量已接入**（2026-12-28）：解析 `~/.gemini/antigravity/conversations/<会话 id>.db` 本地会话库的 protobuf GeneratorMetadata（`chatModel.retryInfos[].usage` 权威计量，时间借 `steps.metadata` 的 createdAt；字段号对照 metrik 真库核对）——本地离线解析、与桌面端是否在运行无关；模型页见 `gemini-4-helium` / `gemini-4-neon` 等 `·antigravity` 行
+  - **Antigravity**（Google 订阅，套餐第二位，2026-12-24 真机接入）：本地语言服务器 RPC `RetrieveUserQuotaSummary`。桌面端（Electron + Go 语言服务器）的额度真值由 LS 实时向 Google 后端拉取、**本地不落任何配额数据**，监测器经 `~/.gemini/antigravity/daemon/hub_*.json`（LS 每次启动重写，含端口 + CSRF）发现本地 LS 并直接询问（127.0.0.1 + `X-Codeium-Csrf-Token` 头）——Google 凭据全程由 LS 持有、本工具零凭据经手（流量等价于在 Antigravity 里打开一次 Models & Usage 页）。**Gemini 池 + Claude/GPT 第三方池**（`3p-*`）按窗口合并为 5 小时 / 每周两行：剩余列逐池分色"剩余G%/3P%"（与各池分条同色；"剩余"前缀两池同状态才随色、混合保持中性），行下逐池画**等长**分条并**逐池倒计时**（重置线分叉时各池一条，同线共用一条；小部件/TUI 同规则）——两池重置时间线可能分叉（模型重置后实测 5 小时窗差 3 小时、每周窗差 5 天），底部信息栏/托盘的紧急倒计时取最早到期池；池名用等长简写 **Gem / C/G** 且条形起点按最宽标签对齐；单池缺失时自动退化为普通单条窗口。**前提：Antigravity 桌面端在运行**——没开时无数据源（显示"未运行"），LS 连后端网络波动时显示"暂时取不到额度"等下一轮自动重试。**全局代理模式下若持续显示"暂时取不到额度"**（重开无效）：实测是 Google 额度后端按**出口链路**拒绝带凭据的额度请求——同一分钟内无凭据请求经同一代理到同一端点仍是 401 正常应答，带凭据的却 502；切**规则模式**（googleapis 走分流链路）或换全局节点即恢复，LS 与官方界面同步恢复；分模型统计不受影响（本地账本，与桌面端运行无关）。**分模型用量已接入**（2026-12-28）：解析 `~/.gemini/antigravity/conversations/<会话 id>.db` 本地会话库的 protobuf GeneratorMetadata（`chatModel.retryInfos[].usage` 权威计量，时间借 `steps.metadata` 的 createdAt；字段号对照 metrik 真库核对）——本地离线解析、与桌面端是否在运行无关；模型页见 `gemini-4-helium` / `gemini-4-neon` 等 `·antigravity` 行
   - **OpenCode Go**（官方 `/usage` 端点）
   - **智谱 GLM**（三页合一，保留原 `zcode-start-plan` id 以延续历史）：Start Plan 免费 token（如 "ZCode Weekend Build" 这类一次性发放额度，详见下一节）+ GLM/Z.ai Coding Plan 的**模型页用量**（额度接口待接入；前缀 `*coding-plan` 已并入本页过滤）；ChatGPT Plus / Antigravity / OpenCode Go 之后第四位
   - **DeepSeek 平台**（余额 = 充值主钱包 + 赠币钱包，按用付款无窗口；凭据自动取自 DSH 登录态，详见「DSH 数据源与 DeepSeek 平台余额」节）
@@ -296,8 +296,11 @@ app/
   plans.py       # 订阅套餐注册表（扩展新套餐的接入点）
   store.py       # 额度快照 SQLite（唯一写入点）
   readers/       # 只读解析 zcode db.sqlite / opencode.db / codex rollout / daiRH 账本 / DSH 记录
+                 # （dbread.py = SQLite 只读直读层：ro 直连 + 同事务多读 + 零文件复制）
   ui/            # TUI 四个标签页
 run.bat / run.sh / install.bat / install.sh / login_workbuddy.bat / login_workbuddy_cookie.bat / requirements.txt / README.md
+tests/          # 资源管理回归测试（python tests/test_resource_mgmt.py 直跑）
+tools/          # cleanup_ocgo_temp.py：历史 ocgo_* 临时残留清理（默认 dry-run）
 ```
 
 ## 常见问题

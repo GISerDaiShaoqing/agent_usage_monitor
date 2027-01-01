@@ -192,8 +192,13 @@ def _live_instances() -> list[tuple[str, int, str]]:
 
 
 _NOT_RUNNING = "Antigravity 未运行（打开桌面端后重试）"
-_BACKEND_FAIL = ("Antigravity 暂时取不到额度（语言服务器连 Google 后端失败，"
-                 "等下一轮自动重试）")
+# 实测（2027-01-01）：全局代理模式下持续 502，同一分钟内无凭据请求经
+# 同一代理到同一端点却是 401（Google 正常应答）——拒绝发生在认证之后，
+# 是 Google 额度后端按出口链路拒了带凭据的请求；规则模式分流到可用链
+# 路即恢复，重开 LS 一般无效（连接池挂在旧节点上）。文案前置可行动项
+# （小部件会截断到前 46 字）。
+_BACKEND_FAIL = ("Antigravity 暂时取不到额度（切规则模式或换节点可恢复"
+                 "——Google 按出口链路拒绝带凭据的额度请求，重开一般无效）")
 
 
 async def fetch_quota() -> QuotaSnapshot:

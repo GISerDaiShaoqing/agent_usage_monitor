@@ -83,6 +83,8 @@ class QuotaWidget:
         self.cfg = cfg.load_config()
         self.plan = plans.get_plan(self.cfg.active_plan)
         self._q: queue.Queue = queue.Queue()
+        self._fetch_lock = threading.Lock()   # 手动/自动刷新互斥，不堆积
+        self._drawn_plan = self.plan.id       # 套餐切换后丢弃旧套餐结果
 
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -150,16 +152,33 @@ class QuotaWidget:
         self.root.after(1000, self._tick_60s)
 
     # ---- 数据 ----
+    def _fetch_locked(self) -> tuple | None:
+        """一次取数（互斥）：手动/自动刷新与常驻 worker 不重叠、不堆积。
+
+        已有取数在跑时返回 None（本轮放弃，下一周期/再次 poke 会补）。
+        结果元组带套餐 id，_pump 据此丢弃过期套餐的结果。
+        """
+        if not self._fetch_lock.acquire(blocking=False):
+            return None
+        try:
+            plan_id = self.plan.id
+            key = self.cfg.discovered_key or self.cfg.api_key
+            snap = asyncio.run(self.plan.fetch_quota(key))
+            stats = self._model_summary()
+            return (plan_id, snap, stats, None)
+        finally:
+            self._fetch_lock.release()
+
     def _worker(self) -> None:
         """后台线程：拉额度 + 统计模型用量，结果入队。"""
         while True:
+            plan_id = self.plan.id
             try:
-                key = self.cfg.discovered_key or self.cfg.api_key
-                snap = asyncio.run(self.plan.fetch_quota(key))
-                stats = self._model_summary()
-                self._q.put((snap, stats, None))
+                item = self._fetch_locked()
+                if item is not None:
+                    self._q.put(item)
             except Exception as exc:  # 网络等异常也进 UI
-                self._q.put((None, None, str(exc)))
+                self._q.put((plan_id, None, None, str(exc)))
             time.sleep(60)
 
     def _model_summary(self) -> str:
@@ -269,23 +288,37 @@ class QuotaWidget:
         threading.Thread(target=self._fetch_once, daemon=True).start()
 
     def _fetch_once(self) -> None:
+        plan_id = self.plan.id
         try:
-            key = self.cfg.discovered_key or self.cfg.api_key
-            snap = asyncio.run(self.plan.fetch_quota(key))
-            stats = self._model_summary()
-            self._q.put((snap, stats, None))
+            item = self._fetch_locked()
+            if item is not None:
+                self._q.put(item)
         except Exception as exc:
-            self._q.put((None, None, str(exc)))
+            self._q.put((plan_id, None, None, str(exc)))
+
+    def _drain_queue(self) -> tuple | None:
+        """取队列中最新一条属于当前套餐的结果；全是过期套餐返回 None。"""
+        latest: tuple | None = None
+        try:
+            while True:
+                item = self._q.get_nowait()
+                if item[0] == self.plan.id:
+                    latest = item
+        except queue.Empty:
+            pass
+        return latest
 
     def _pump(self) -> None:
         """主线程每 500ms 检查队列并重绘。"""
         self._drain_tray()
-        try:
-            while True:
-                self._data = self._q.get_nowait()
-        except queue.Empty:
-            pass
+        item = self._drain_queue()
+        if item is not None:
+            self._data = (item[1], item[2], item[3])
+        elif self.plan.id != self._drawn_plan:
+            # 套餐已切但新结果未到：旧套餐数据不能顶着新套餐名显示
+            self._data = None
         self._draw()
+        self._drawn_plan = self.plan.id
         if self._tray is not None:
             color, tip = self._tray_state()
             self._tray.update(color, tip)
@@ -364,9 +397,16 @@ class QuotaWidget:
 
     def _log_line(self, text: str) -> None:
         try:
-            APP_DIR.joinpath("data").mkdir(parents=True, exist_ok=True)
-            with open(APP_DIR / "data" / "widget_error.log", "a",
-                      encoding="utf-8") as f:
+            log_dir = APP_DIR.joinpath("data")
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log = log_dir / "widget_error.log"
+            try:
+                if log.exists() and log.stat().st_size > 262_144:
+                    # 有界：超 256KB 滚动成 .old（只留一代，防无界增长）
+                    log.replace(log.with_name("widget_error.log.old"))
+            except OSError:
+                pass
+            with open(log, "a", encoding="utf-8") as f:
                 f.write(datetime.now().strftime("%m-%d %H:%M:%S ")
                         + text + "\n")
         except OSError:
@@ -794,6 +834,8 @@ class QuotaWidget:
         self.cfg.active_plan = plan_id
         self.cfg.save()
         self._poke()
+        # 若此刻恰好有旧套餐的取数在跑（互斥中被拒），稍后补一发
+        self.root.after(1500, self._poke)
 
     def run(self) -> None:
         self.root.mainloop()

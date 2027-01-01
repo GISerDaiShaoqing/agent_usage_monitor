@@ -1,7 +1,12 @@
-"""本 App 唯一可写数据库：额度快照（历史页 sparkline 数据源），按套餐键控。"""
+"""本 App 唯一可写数据库：额度快照（历史页 sparkline 数据源），按套餐键控。
+
+连接生命周期显式管理：sqlite3 连接的 with 语句只管事务不关连接，
+统一用 contextlib.closing 包住，异常路径也必然关闭。
+"""
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -36,7 +41,7 @@ def _connect() -> sqlite3.Connection:
 def save_snapshot(snap: QuotaSnapshot, plan_id: str = "") -> None:
     if not snap.ok:
         return
-    with _connect() as conn:
+    with closing(_connect()) as conn, conn:
         now = snap.fetched_at.isoformat(timespec="seconds")
         for w in snap.windows.values():
             conn.execute(
@@ -57,7 +62,7 @@ def load_history(window: str, hours: float = 24.0,
            + (" AND plan = ?" if plan_id else "")
            + " ORDER BY fetched_at")
     params: list = [window, cutoff_iso] + ([plan_id] if plan_id else [])
-    with _connect() as conn:
+    with closing(_connect()) as conn, conn:
         rows = conn.execute(sql, params).fetchall()
     return [(r[0], r[1]) for r in rows]
 
@@ -73,7 +78,7 @@ def history_windows(plan_id: str = "") -> list[str]:
 
     sql = "SELECT DISTINCT window FROM quota_snapshot" + (
         " WHERE plan = ?" if plan_id else "")
-    with _connect() as conn:
+    with closing(_connect()) as conn, conn:
         rows = conn.execute(sql, (plan_id,) if plan_id else ()).fetchall()
     names = [r[0] for r in rows]
     return sorted(names, key=rank)
@@ -83,5 +88,5 @@ def prune(keep_days: int = 30) -> None:
     """只保留最近 keep_days 天快照。"""
     cutoff = (datetime.now(timezone.utc).timestamp() - keep_days * 86400)
     cutoff_iso = datetime.fromtimestamp(cutoff, tz=timezone.utc).isoformat()
-    with _connect() as conn:
+    with closing(_connect()) as conn, conn:
         conn.execute("DELETE FROM quota_snapshot WHERE fetched_at < ?", (cutoff_iso,))

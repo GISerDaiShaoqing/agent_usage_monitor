@@ -1,4 +1,4 @@
-"""Google Antigravity 分模型用量数据源：只读解析本地会话库。
+r"""Google Antigravity 分模型用量数据源：只读解析本地会话库。
 
 数据源：`~/.gemini/antigravity/conversations/<cascade id>.db`——每会话一个
 SQLite（trajectory），计费真值在 `gen_metadata.data`（protobuf 编码的
@@ -11,6 +11,7 @@ createdAt（Timestamp：1 秒 2 纳秒）——生成 blob 自身不带时间。
                       3 error）  19 responseModel  21 modelDisplayName
   ModelUsageStats     2 inputTokens  3 outputTokens  5 cacheReadTokens
                       9 thinkingOutputTokens  10 responseOutputTokens
+                      11 responseId
 口径（metrik 全样本验证）：
   - inputTokens 已是未缓存口径（上下文增长时 input 回落、cacheRead 接上），
     不再减缓存；
@@ -21,17 +22,28 @@ createdAt（Timestamp：1 秒 2 纳秒）——生成 blob 自身不带时间。
   - 有用量却借不到 step 时间戳的行丢弃并计数告警（metrik 同款），
     范围外（早于 since）属正常过滤，静默跳过；
   - 占位符模型名映射真名，查不到原样保留（表随版本滞后，不猜不丢）。
-零侵入：拷库到临时目录只读打开（复用 zcode_reader 的拷贝兜底），只记
-token 与模型名，不含对话内容。agy_root 参数供测试注入。
+
+零侵入 + 零复制：读取统一走 readers/dbread.read_live_db——WAL 库并发
+只读直连（不建文件、不 checkpoint、源库零副作用），steps 与
+gen_metadata 两次 SELECT 落在同一个只读事务里（不会读到写入中间的
+不一致状态）；瞬时锁有限重试，永久性错误直接上报，全程不做任何文件
+复制（修复旧版每轮整库拷贝到 %TEMP%\ocgo_* 的磁盘泄漏，且不引入
+"裸拷贝读到未提交页"的一致性隐患）。性能：每库按 (size, mtime_ns,
+wal 状态) 做变更检测缓存，没变化的库直接复用上次解析出的计费事件
+（每轮全量重解析 5+ 个库的 protobuf 太浪费）；读不动的库沿用上次结果
+并告警，绝不显示成归零。agy_root 参数供测试注入。
 """
 from __future__ import annotations
 
 import sqlite3
+import threading
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from ..pricing import normalize_model
-from .zcode_reader import ModelUsageRow, UsageReport, _copy_and_open
+from . import dbread
+from .zcode_reader import ModelUsageRow, UsageReport
 
 DEFAULT_PROVIDER = "antigravity"
 AGY_ROOT = Path.home() / ".gemini" / "antigravity"
@@ -147,26 +159,31 @@ def _resolve_model(raw: str | None) -> str:
 
 
 def _step_created_ms(conn: sqlite3.Connection) -> dict[int, int]:
-    """step 下标 → 创建毫秒（steps.metadata 字段 1 的 Timestamp）。"""
+    r"""step 下标 → 创建毫秒（steps.metadata 字段 1 的 Timestamp）。
+
+    SQL 层异常不吞：steps 表缺失 / 字段缺失 / 读取异常一律向上抛，
+    交给 dbread.read_live_db 的错误分类（缺表等 → DBSchemaError 立即
+    上报），上层沿用上次成功缓存——否则会走"无时间戳 → 全部丢弃"
+    路径，拿一份空解析结果把有效缓存覆盖掉（统计凭空掉库）。
+    单条 blob 的 protobuf 损坏仍按行丢弃计数（与整个 SQL 查询失败
+    是两类事：后者传播，前者告警后继续）。
+    """
     times: dict[int, int] = {}
-    try:
-        rows = conn.execute(
-            "select idx, metadata from steps where metadata is not null")
-        for idx, meta in rows:
-            if not isinstance(meta, bytes):
-                continue
-            try:
-                step = _parse_fields(meta)
-            except ValueError:
-                continue
-            for ts in _sub_msgs(step, STEP_TIMESTAMP):
-                sec = _int_field(ts, 1)
-                nanos = _int_field(ts, 2)
-                if sec > 0:
-                    times[idx] = sec * 1000 + nanos // 1_000_000
-                    break
-    except sqlite3.Error:
-        pass
+    rows = conn.execute(
+        "select idx, metadata from steps where metadata is not null")
+    for idx, meta in rows:
+        if not isinstance(meta, bytes):
+            continue
+        try:
+            step = _parse_fields(meta)
+        except ValueError:
+            continue
+        for ts in _sub_msgs(step, STEP_TIMESTAMP):
+            sec = _int_field(ts, 1)
+            nanos = _int_field(ts, 2)
+            if sec > 0:
+                times[idx] = sec * 1000 + nanos // 1_000_000
+                break
     return times
 
 
@@ -177,23 +194,58 @@ def _usage_vector(fields: list[tuple[int, object]]) -> tuple[int, int, int, int]
             _int_field(fields, U_OUTPUT), _int_field(fields, U_THINKING))
 
 
-def _parse_conversation(db_path: Path, cutoff_ms: int | None,
-                        agg: dict[tuple[str, str], ModelUsageRow],
-                        warnings: list[str]) -> None:
-    """解析单个会话库：gen_metadata 逐行 → 计费事件（metrik 同款口径）。"""
+# ---- 每库事件缓存（变更检测：主库 + -wal 的 size/mtime_ns） ----
+
+# 计费事件元组：(归一化模型, created_ms, 未缓存输入, 缓存读, 输出, 推理)
+_EVENT = tuple[str, int, int, int, int, int]
+
+
+@dataclass
+class _ConvEntry:
+    """单会话库的解析产物（不剪时间；cutoff 过滤在每次聚合时做）。"""
+    events: tuple[_EVENT, ...]
+    warnings: tuple[str, ...]
+    key: tuple | None = field(default=None, compare=False, repr=False)
+
+
+_CONV_CACHE: dict[Path, _ConvEntry] = {}
+_CONV_CACHE_LOCK = threading.Lock()
+_CONV_MAX_ENTRIES = 400       # 会话库个数上界（超出整体清空，下轮按需重建）
+_CONV_MAX_EVENTS = 100_000    # 缓存事件总量上界（内存有界，~10MB 量级）
+
+
+def _stat_key(db_path: Path) -> tuple:
+    """变更检测键：主库 (size, mtime_ns) + -wal (size, mtime_ns)。
+
+    WAL 模式下新数据可能只在 -wal 里，必须一并盯（不能只看主库）；
+    -shm 每次连接都会动，不参与。0 字节 wal（无任何事务数据，只读
+    连接打开 WAL 库时会顺手创建一个）视同无 wal，避免键抖动一轮
+    缓存必 miss。checkpoint 后主库增大、wal 截断/消失，键必然变化。
+    """
+    st = db_path.stat()
+    wal = db_path.with_name(db_path.name + "-wal")
     try:
-        conn = _copy_and_open(db_path)
-    except (sqlite3.Error, OSError) as exc:
-        warnings.append(f"Antigravity 会话库 {db_path.name} 打开失败：{exc}")
-        return
-    try:
+        wst = wal.stat()
+        wal_key = (wst.st_size, wst.st_mtime_ns) if wst.st_size > 0 else None
+    except OSError:
+        wal_key = None
+    return (st.st_size, st.st_mtime_ns, wal_key)
+
+
+def _parse_conversation(db_path: Path) -> tuple[_ConvEntry, list[str]]:
+    """解析单个会话库的全部计费事件（metrik 同款口径，不剪时间）。
+
+    返回 (缓存条目, 本次降级/传输提示)。降级提示（如"改用临时副本"）
+    只描述本次读取方式，不进缓存——缓存命中的刷新并没有再出快照。
+    """
+    dropped = 0
+    events: list[tuple[str, int, int, int, int, int]] = []
+
+    def _query(conn: sqlite3.Connection) -> None:
+        nonlocal dropped
         step_times = _step_created_ms(conn)
-        try:
-            rows = conn.execute(
-                "select data from gen_metadata order by idx").fetchall()
-        except sqlite3.Error:
-            return
-        dropped = 0
+        rows = conn.execute(
+            "select data from gen_metadata order by idx").fetchall()
         for (data,) in rows:
             if not isinstance(data, bytes) or not data:
                 continue
@@ -229,25 +281,61 @@ def _parse_conversation(db_path: Path, cutoff_ms: int | None,
                 if created_ms is None:
                     dropped += 1            # 有用量却借不到时间，metrik 同弃
                     continue
-                if cutoff_ms is not None and created_ms < cutoff_ms:
-                    continue                # 范围外属正常过滤，静默
-                nm = normalize_model(model)
-                row = agg.get((DEFAULT_PROVIDER, nm))
-                if row is None:
-                    row = agg[(DEFAULT_PROVIDER, nm)] = ModelUsageRow(
-                        model=nm, provider=DEFAULT_PROVIDER,
-                        source="antigravity")
-                row.requests += 1
-                row.input_uncached += max(0, inp)
-                row.cache_read += max(0, cache_read)
-                row.output += max(0, out)
-                row.reasoning += max(0, think)
-        if dropped:
-            warnings.append(
-                f"Antigravity 会话库 {db_path.name}：{dropped} 行损坏或缺"
-                f"时间戳，已跳过")
-    finally:
-        conn.close()
+                events.append((normalize_model(model), int(created_ms),
+                               max(0, inp), max(0, cache_read),
+                               max(0, out), max(0, think)))
+
+    dbread.read_live_db(db_path, _query)
+    entry_warnings: list[str] = []
+    if dropped:
+        entry_warnings.append(
+            f"Antigravity 会话库 {db_path.name}：{dropped} 行损坏或缺"
+            f"时间戳，已跳过")
+    return _ConvEntry(events=tuple(events),
+                      warnings=tuple(entry_warnings))
+
+
+def _load_conversation(db_path: Path) -> tuple[_ConvEntry | None, list[str]]:
+    """缓存命中直接复用；未命中/文件变化才重解析。
+
+    读取失败（瞬时锁死或 schema 变化）一律沿用上次成功结果并告警，
+    不把读取失败显示成归零；没有历史结果的库跳过并告警。本层不做
+    任何文件复制，磁盘占用与刷新次数无关。
+    """
+    extra: list[str] = []
+    try:
+        key = _stat_key(db_path)
+    except OSError as exc:
+        extra.append(f"Antigravity 会话库 {db_path.name} 状态不可读（{exc}）")
+        with _CONV_CACHE_LOCK:
+            stale = _CONV_CACHE.get(db_path)
+        return (stale if stale is not None else None), extra
+    with _CONV_CACHE_LOCK:
+        cached = _CONV_CACHE.get(db_path)
+        if cached is not None and cached.key == key:
+            dbread.bump("conv_cache_hits")
+            return cached, extra
+    try:
+        entry = _parse_conversation(db_path)
+        dbread.bump("conv_parses")
+    except dbread.DBReadError as exc:
+        with _CONV_CACHE_LOCK:
+            stale = _CONV_CACHE.get(db_path)
+        if stale is not None:
+            extra.append(f"Antigravity 会话库 {db_path.name} 暂时不可读"
+                         f"（{exc}），沿用上次结果")
+            return stale, extra
+        extra.append(f"Antigravity 会话库 {db_path.name} 暂时不可读"
+                     f"（{exc}），跳过")
+        return None, extra
+    entry.key = key
+    with _CONV_CACHE_LOCK:
+        _CONV_CACHE[db_path] = entry
+        # 有界：条目数或事件总量超限整体清空（下次刷新按需重建）
+        if len(_CONV_CACHE) > _CONV_MAX_ENTRIES or sum(
+                len(e.events) for e in _CONV_CACHE.values()) > _CONV_MAX_EVENTS:
+            _CONV_CACHE.clear()
+    return entry, extra
 
 
 def read_antigravity_usage(since: datetime | None = None,
@@ -255,7 +343,9 @@ def read_antigravity_usage(since: datetime | None = None,
     """解析 Antigravity 本地会话库，按 (provider, 模型) 聚合。
 
     agy_root 参数供测试注入，缺省 ~/.gemini/antigravity；conversations/
-    缺失时给出跳过告警（桌面端没跑过会话的机器属预期）。
+    缺失时给出跳过告警（桌面端没跑过会话的机器属预期）。只读直连、
+    零复制；没变化的库复用缓存解析结果，时间范围过滤每次现算
+    （跨日/跨周/滚动窗口的正确性不依赖缓存）。
     """
     report = UsageReport(since=since)
     root = agy_root or AGY_ROOT
@@ -268,8 +358,30 @@ def read_antigravity_usage(since: datetime | None = None,
     report.source = str(conv_dir)
     cutoff_ms = int(since.timestamp() * 1000) if since is not None else None
     agg: dict[tuple[str, str], ModelUsageRow] = {}
-    for db_path in sorted(conv_dir.glob("*.db")):
-        _parse_conversation(db_path, cutoff_ms, agg, report.warnings)
+    dbs = sorted(conv_dir.glob("*.db"))
+    for db_path in dbs:
+        entry, extra = _load_conversation(db_path)
+        report.warnings.extend(extra)
+        if entry is None:
+            continue
+        report.warnings.extend(entry.warnings)
+        for nm, created_ms, inp, cache_read, out, think in entry.events:
+            if cutoff_ms is not None and created_ms < cutoff_ms:
+                continue                # 范围外属正常过滤，静默
+            row = agg.get((DEFAULT_PROVIDER, nm))
+            if row is None:
+                row = agg[(DEFAULT_PROVIDER, nm)] = ModelUsageRow(
+                    model=nm, provider=DEFAULT_PROVIDER,
+                    source="antigravity")
+            row.requests += 1
+            row.input_uncached += inp
+            row.cache_read += cache_read
+            row.output += out
+            row.reasoning += think
+    with _CONV_CACHE_LOCK:
+        current = set(dbs)
+        for gone in [p for p in _CONV_CACHE if p not in current]:
+            del _CONV_CACHE[gone]       # 删除/改名的会话库同步出缓存
     report.rows = sorted(agg.values(), key=lambda r: r.processed,
                          reverse=True)
     report.total_requests = sum(r.requests for r in report.rows)

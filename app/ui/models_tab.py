@@ -1,6 +1,11 @@
-"""模型页：分模型 token 统计表格 + 对比条 + 时间范围切换。"""
+"""模型页：分模型 token 统计表格 + 对比条 + 时间范围切换。
+
+数据读取放 worker 线程（不在 UI 主线程做耗时数据库操作），gen 号守卫
+连续切换范围/套餐时只渲染最新一次的结果。
+"""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -41,6 +46,7 @@ class ModelsTab(Vertical):
         self._range_key = "7d"
         self._rows: list[ModelUsageRow] = []
         self._warnings: list[str] = []
+        self._load_gen = 0
 
     def compose(self):
         self._header = Static("", id="models-header")
@@ -54,15 +60,27 @@ class ModelsTab(Vertical):
         yield self._footer
 
     def on_mount(self) -> None:
-        self._load_and_render()
+        self.refresh_data()
 
     def set_range(self, key: str) -> None:
         if key in dict(TIME_RANGES):
             self._range_key = key
-            self._load_and_render()
+            self.refresh_data()
 
     def refresh_data(self) -> None:
-        self._load_and_render()
+        self._load_gen += 1
+        self.run_worker(self._load_worker(self._load_gen), exclusive=True,
+                        group="models-load")
+
+    async def _load_worker(self, gen: int) -> None:
+        try:
+            rows, warnings = await asyncio.to_thread(self._collect_rows)
+        except Exception as exc:                      # 读取层异常兜底
+            rows, warnings = [], [f"读取失败：{exc}"]
+        if gen != self._load_gen:
+            return                                    # 过期结果丢弃
+        self._rows, self._warnings = rows, warnings
+        self._render_table()
 
     def _since(self) -> Optional[datetime]:
         now = datetime.now(timezone.utc)
@@ -73,7 +91,8 @@ class ModelsTab(Vertical):
             "all": None,
         }[self._range_key]
 
-    def _load_and_render(self) -> None:
+    def _collect_rows(self) -> tuple[list[ModelUsageRow], list[str]]:
+        """在 worker 线程跑的数据收集（纯函数：不改 UI 状态）。"""
         from ..readers.zcode_reader import read_zcode_usage
         from ..readers.opencode_reader import read_opencode_usage
         from ..readers.dairh_reader import read_dairh_usage
@@ -184,16 +203,16 @@ class ModelsTab(Vertical):
             reports.append(wb)
         if ar.rows:
             reports.append(ar)
-        self._rows = self._merge(*reports)
-        self._warnings = zr.warnings + or_.warnings
+        rows = self._merge(*reports)
+        warnings = zr.warnings + or_.warnings
         if flt or self._cfg.active_plan == "opencode-go" or dr.rows or cr.rows \
                 or ds.rows or self._cfg.active_plan == "chatgpt-plus":
-            self._warnings += dr.warnings + cr.warnings + ds.warnings
+            warnings += dr.warnings + cr.warnings + ds.warnings
         if self._cfg.active_plan == "workbuddy-credits" or wb.rows:
-            self._warnings += wb.warnings
+            warnings += wb.warnings
         if self._cfg.active_plan == "antigravity" or ar.rows:
-            self._warnings += ar.warnings
-        self._render_table()
+            warnings += ar.warnings
+        return rows, warnings
 
     def _merge(self, *reports: UsageReport) -> list[ModelUsageRow]:
         # source 入键：同名模型跨数据源（如 glm-5.3-flash 同名出现
