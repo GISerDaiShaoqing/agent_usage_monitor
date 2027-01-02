@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import math
 import os
 import queue
 import shlex
@@ -683,6 +684,13 @@ class QuotaWidget:
         d = max(44, min(78, h - yb - GRIP - 10))
         cx, cy = 12 + d / 2, yb + d / 2
         start = 90.0                 # 12 点钟起，顺时针切（tk 角度逆时针为正）
+        # 亚像素小片必须跳过：tk/GDI 画 pieslice 时两径向点几乎重合会退化
+        # 成整圆填充（实拍验证，正负 extent 同病），最后一片近 0° 会把整个
+        # 饼盖成自己的颜色。固定 0.5° 阈值不够：2 次/1014 次占 0.71° 照样
+        # 整圆盖饼——退化条件是两径向点落进同一像素，按实际饼径取弦长
+        # 2px 对应角做阈值（d=78 → ~2.9°，d=44 → ~5.2°）；跳过只留同量级
+        # 暗缝，由深色描边盖住，末片收口仍会把被跳中片的份额并入末片。
+        min_ext = math.degrees(2.0 * math.asin(min(1.0, 2.0 / d)))
         for i, (_m, n, _pct, color) in enumerate(entries):
             if len(entries) == 1:    # 单模型：整圆免拼缝
                 c.create_oval(cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2,
@@ -691,10 +699,7 @@ class QuotaWidget:
             ext = 360.0 * n / total_req
             if i == len(entries) - 1:
                 ext = start + 270.0  # 末片收口到整圈，防取整留缝
-            if ext < 0.5:
-                # 亚像素小片必须跳过：tk/GDI 画 pieslice 时两径向点几乎
-                # 重合会退化成整圆填充（实拍验证，正负 extent 同病），
-                # 最后一片近 0° 会把整个饼盖成自己的颜色
+            if ext < min_ext:
                 start -= ext
                 continue
             c.create_arc(cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2,
@@ -711,7 +716,9 @@ class QuotaWidget:
         for m, n, pct, color in entries:
             c.create_rectangle(legend_x, ly - 4, legend_x + 9, ly + 5,
                                fill=color, outline="")
-            tail = f" {pct:.0f}% · {n:,} 次"
+            # 不足半个百分点显示 <1%，避免 0.2% 截成 "0%" 与调用次数矛盾
+            pct_txt = f"{pct:.0f}%" if pct >= 0.5 else "<1%"
+            tail = f" {pct_txt} · {n:,} 次"
             name = m
             while name and f8.measure(name + "…") > max(10, avail
                                                         - f8.measure(tail)):
