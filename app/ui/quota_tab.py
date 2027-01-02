@@ -58,7 +58,9 @@ def fmt_countdown(resets_at: datetime | None, now: datetime | None = None,
     hours, rem = divmod(rem, 3600)
     minutes = rem // 60
     if days > 0:
-        return f"{days}天{hours}小时后{verb}"
+        # 跨天也带分钟：整数截断下"2天0小时"能静止近一小时，看起来像
+        # 卡住/不准；带上分钟即可见其在走（如"2天0小时17分后到期"）
+        return f"{days}天{hours}小时{minutes}分后{verb}"
     if hours > 0:
         return f"{hours}小时{minutes}分后{verb}"
     return f"{minutes}分钟后{verb}"
